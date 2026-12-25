@@ -77,7 +77,8 @@ import {
   type Store,
   newId,
 } from "../../runtime/store/store.ts"
-import { ghToken, originRepository } from "../../tools/github.ts"
+import { GithubDesk, ghToken, originRepository } from "../../tools/github.ts"
+import { packed } from "../../tools/github_push.ts"
 import { WorkspaceTools } from "../../tools/workspace.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import type { HostGrant } from "../../util/hosts.ts"
@@ -206,8 +207,9 @@ export interface ChatOffice {
   /** The office proxy, the terminal's only way out under a host list; undefined where the office has none (a test's),
    *  and then a host-list session's commands fail closed. */
   readonly proxy: Pick<OfficeProxy, "lease"> | undefined
-  /** The programs the office found at start: the GitHub CLI, whose sign-in the github tool uses. */
-  readonly tools: { readonly gh?: string }
+  /** The programs the office found at start: the GitHub CLI, whose sign-in the github tool uses, and git, which reads
+   *  what it pushes. */
+  readonly tools: { readonly gh?: string; readonly git?: string }
 }
 
 /** What a person's sandbox reaches on disk beside the session's folder: their listed folders, whether their commands
@@ -1091,10 +1093,13 @@ export class ChatHarness implements SessionHarness {
     const { sops } = this
     const asks = this.#asks
     const github = listed.includes("github")
-      ? {
+      ? new GithubDesk({
           repository: () => originRepository(session.cwd),
           token: () => ghToken(this.office.tools.gh, process.env),
-        }
+          handle: session.person,
+          git: this.office.tools.git,
+          pack: (commit, have, signal) => packed(workspace.pipes().run, commit, have, signal),
+        })
       : undefined
     const tools = { workspace, terminal, codex, claude, github, monitor, carried, asks, sops, sopForms }
     if (session.kind === "sop") {

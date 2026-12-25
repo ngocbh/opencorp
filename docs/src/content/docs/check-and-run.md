@@ -72,7 +72,7 @@ For each employee you allow MCP servers, doctor lists those servers and whether 
 by name only, and warns when a harness the employee uses doesn't ([MCP servers](/instruments/#mcp-servers),
 [Give an employee GitHub](/github/)).
 
-For employees who [read GitHub with your account](/github/#let-an-employee-read-with-your-account), doctor names them
+For employees who [use your GitHub account](/github/#let-an-employee-use-your-account), doctor names them
 and the account, and warns when the GitHub CLI is missing or signed out, or when your sign-in holds more than a plain
 `gh auth login` asks for.
 

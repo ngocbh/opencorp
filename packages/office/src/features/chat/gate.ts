@@ -42,6 +42,10 @@ export interface GateCards {
  *  card's place, or held on a card that offers "always" or not. */
 export type Asking = { readonly refused: string } | { readonly always: boolean }
 
+/** What a held call would act on, found out before its card is made (`GateHost.describe`): what the card says, or why
+ *  the call can't run, which the model reads in the card's place. */
+export type Described = { readonly target: Readonly<Record<string, unknown>> } | { readonly refused: string }
+
 /** What the gate needs of the session's host. Each is called on the host's serial queue, as the answer, switch or
  *  frame that leads to it is. */
 export interface GateHost {
@@ -85,6 +89,9 @@ export interface GateHost {
    *  rule it would add, would change nothing for them; or a card, whose "always" the host keeps for its approver or
    *  doesn't offer (`always`). None holds every such call on a card that offers no "always". */
   asking?(call: ToolCall): Promise<Asking>
+  /** What held call `call`, which would ask, acts on, when its tool must look it up (a change on GitHub); null for any
+   *  other call. It runs off the host's queue, as Auto's check does, and stops when `signal` aborts. */
+  describe?(call: ToolCall, signal: AbortSignal): Promise<Described> | null
   readonly cards: GateCards
   /** Gets log lines, never a call's arguments. */
   log(line: string): void
@@ -99,7 +106,9 @@ type Planned = CommandPlan & { decide: true }
 interface Hold {
   readonly runId: string
   readonly callId: string
-  readonly call: ToolCall
+  call: ToolCall
+  /** Whether what it acts on was looked up (`GateHost.describe`). */
+  described?: boolean
   /** Whether it is a terminal command or typed line, which only the command reader decides. */
   readonly terminal: boolean
   readonly command: Planned | null
@@ -175,6 +184,14 @@ export class CallGate {
       basis, approved: true, tool: approval.tool, text: approval.action, partial: approval.partial,
       shell: text(approval.args.shell),
     }
+  }
+
+  /** What the card of tool call `callId` says it acts on, when a person said Yes to it; else null. */
+  approved(callId: string | undefined): Readonly<Record<string, unknown>> | null {
+    const card = callId === undefined ? undefined : this.#host.cards.byCall(callId)
+    if (card?.source !== "approval" || card.approval?.kind !== "tool" || card.answered_by === null) return null
+    if (card.status !== "answered" && card.status !== "consumed") return null
+    return readAnswer(card).answer === "yes" ? (card.approval.target ?? null) : null
   }
 
   /** The gate's decision on tool call `call` of run `runId` (`decideCall` by the session's mode and rules now), as
@@ -355,6 +372,7 @@ export class CallGate {
         this.#judge(hold, decision.input, decision.rules)
         return
       case "ask": {
+        if (this.#describe(hold)) return
         let always = false
         if (this.#host.asking !== undefined) {
           const asking = await this.#asking(hold)
@@ -377,6 +395,37 @@ export class CallGate {
         }
       }
     }
+  }
+
+  /** Whether what held call `hold` acts on is being looked up for its card (`GateHost.describe`), in the background:
+   *  once it is known the call is decided again, or completed with why it can't run. */
+  #describe(hold: Hold): boolean {
+    if (hold.described === true) return false
+    const stop = new AbortController()
+    const looking = this.#host.describe?.(hold.call, stop.signal) ?? null
+    if (looking === null) return false
+    hold.check = stop
+    void (async () => {
+      const found = await looking.catch((error: unknown): Described => {
+        this.#host.log(`what a held call acts on can't be read (${errorName(error)})`)
+        return { refused: CANT_JUDGE }
+      })
+      hold.check = null
+      if (stop.signal.aborted || this.#holds.get(hold.callId) !== hold) return
+      this.#host.post("what a held call acts on", async () => {
+        if (this.#holds.get(hold.callId) !== hold || this.#host.liveRun() !== hold.runId) return
+        if ("refused" in found) {
+          this.#holds.delete(hold.callId)
+          await this.#host.completeCall(hold.callId, found.refused)
+        } else {
+          hold.call = { ...hold.call, target: found.target }
+          hold.described = true
+          await this.#settle(hold, null)
+        }
+        this.#host.settle("after what a held call acts on")
+      })
+    })()
+    return true
   }
 
   /** What the host makes of held call `hold` before its card (`asking`); when the host can't say, it is refused, so no

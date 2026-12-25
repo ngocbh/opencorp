@@ -1,12 +1,12 @@
 ---
 title: "Give an employee GitHub"
-description: "Let an employee read GitHub with your account, or let each employee work on GitHub as itself, through its own GitHub MCP server, merging only the pull requests you approve, and run the SOP that takes an issue to a pull request."
+description: "Let an employee work on GitHub with your account, asking you before each change, or let each employee work on GitHub as itself, through its own GitHub MCP server, merging only the pull requests you approve, and run the SOP that takes an issue to a pull request."
 ---
 
-An employee can read GitHub with your account, through OpenCorp's own tool. To let one change things there, such as
-open a pull request, give it an account of its own:
+An employee can work on GitHub with your account, through OpenCorp's own tool, which asks you before each change. Or
+give it an account of its own:
 
-## Let an employee read with your account
+## Let an employee use your account
 
 Add `github` to the employee's `tools` in `people/<handle>/person.yaml`, and commit. Nobody has it until you do:
 
@@ -15,7 +15,8 @@ tools: [yian, github]
 ```
 
 Your employee then has a `github` tool in their chats that start after the commit. It reads issues, pull requests,
-comments, code, commits and check results, and can't change anything.
+comments, code, commits and check results. It also pushes commits and changes whatever your account can change in a
+repository, from a comment to a merge, a force push or the settings, each only once you say Yes.
 
 - **Sign in once.** The office uses the sign-in of the [GitHub CLI](https://cli.github.com/) on its machine: install
   `gh`, run `gh auth login`, then `opencorp restart`. `opencorp doctor` says who acts as you and whether it works.
@@ -23,6 +24,16 @@ comments, code, commits and check results, and can't change anything.
   employee, their terminal, Codex or Claude Code.
 - **The folder's repository.** Your employee reads the repository that the folder's `origin` names on github.com. When
   they name a repository, a card asks you first.
+- **A card for each change.** It names the action and the repository, such as `Merge pull request #7`, and what is sent.
+  For a push it names the branch, whether it's the default one, the commits, and whether the push drops commits the
+  branch has now. Your Yes covers that one change: if the branch moves meanwhile, nothing is pushed. An allow rule
+  doesn't skip the card, and in `dontAsk` changes are refused.
+- **Pushing.** Your employee commits in the folder and pushes with this tool. `git push` in their shell isn't signed
+  in. A push sends commits only: no tags, and no files kept in Git LFS.
+- **Who wrote it.** A pull request, an issue, a comment or a review ends with "By `<handle>` through OpenCorp", as GitHub
+  shows it as yours.
+- **What it can't do.** Anything outside a repository, such as making one, and anything GitHub answers with a
+  credential, such as adding a runner. An SOP's own steps can't make a change either, only its agents, with a card.
 - **Main flow.** The tool shows only if the employee's main flow grants it. If your company's `shared/flows/chat.yaml`
   has no `github` in its agent's `tools`, add it; the company's lint warns when it's missing.
 

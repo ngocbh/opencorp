@@ -79,6 +79,25 @@ test("the github tool reads the session's repository in every mode, and asks bef
   expect(read(other, "auto", [rule("allow", "host github")])).toEqual(run("an allow rule"))
 })
 
+test("a change or a push on GitHub asks in every mode, even under an allow rule, and dontAsk refuses it", () => {
+  const why = "it changes GitHub with the owner's account"
+  const writes = [
+    { method: "POST", path: "issues" }, { method: "post", path: "issues" }, { method: 7, path: "issues" },
+    { push: { branch: "main" } }, { push: false }, { method: "GET", push: {} },
+  ]
+  for (const source of [host(null, "github"), host("github", "github")]) {
+    for (const args of writes) {
+      for (const rules of [[], [rule("allow", "host github")], [rule("allow", "host github github")]]) {
+        for (const mode of ["auto", "default", "ask"] as const) {
+          expect(decideCall(call(source, args), { mode, rules, blocked: null })).toEqual({ verdict: "ask", reason: why, rules: [] })
+        }
+        expect(decideCall(call(source, args), { mode: "dontAsk", rules, blocked: null })).toEqual(DONT(why))
+      }
+    }
+    expect(decideCall(call(source, { method: "GET", path: "issues" }), { mode: "auto", rules: [], blocked: null })).toEqual(run("read-only"))
+  }
+})
+
 test("host tools run in every mode, each with its note, but a harness session starts only after a card in ask mode", () => {
   const rows: [ToolSource, string | null][] = [
     [host("workspace", "read_file"), "read-only"],

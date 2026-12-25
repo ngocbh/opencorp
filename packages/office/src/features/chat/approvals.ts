@@ -34,7 +34,7 @@ import {
 import type { CommandPlan } from "../../tools/terminal/terminal.ts"
 import type { OfficePaths } from "../../util/home.ts"
 import { errorName, type OfficeGatedCall } from "../../runtime/worker/rpc.ts"
-import { type Asking, CallGate } from "./gate.ts"
+import { type Asking, CallGate, type Described } from "./gate.ts"
 import { startRefusal } from "./sop_start.ts"
 
 /** What a session's approvals need of its actor. Each is called inside the actor's serial queue, as the answer or
@@ -55,6 +55,8 @@ export interface ApprovalHost {
   planCommand(tool: string, args: Readonly<Record<string, unknown>> | null): CommandPlan
   /** Whether the session's instrument already ran call `callId` (`GateHost.ran`). */
   ran?(group: string, tool: string, callId: string): boolean
+  /** What held call `call` acts on, looked up for its card (`GateHost.describe`). */
+  describe?(call: ToolCall, signal: AbortSignal): Promise<Described> | null
   /** Runs held call `callId` once (`release`), `note` kept in the run log; `card`'s answer is consumed once the run
    *  takes it. */
   release(callId: string, note: string | null, card: QuestionRecord | null): Promise<void>
@@ -201,6 +203,7 @@ export class ChatApprovals {
       remember: (card) => this.remember(card),
       denied: (card) => this.denied(card),
       asking: (call) => this.#asking(call),
+      describe: (call, signal) => host.describe?.(call, signal) ?? null,
       cards: {
         byCall: (callId) => this.#store.getQuestionByCall(callId),
         answer: (card, value, kind, by) => this.#answer(card, value, kind, by),
@@ -223,6 +226,7 @@ export class ChatApprovals {
       rules: () => this.#rules(),
       where: () => this.#where(),
       decided: (callId) => this.#gate.take(callId),
+      approved: (callId) => this.#gate.approved(callId),
     }
   }
 

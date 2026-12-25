@@ -8,7 +8,8 @@
  * then the call's row decides. Host tools run in every mode: the workspace's file tools are held to the workspace by
  * its sandbox, the company's and the toolbox's by their own checks, the harness instruments by the employee's
  * permission. Starting a Codex or Claude Code session asks, only in `ask` mode, and so does the `github` tool in each
- * mode when it names a repository, as it reads with the owner's account. Memory tools run. A tool
+ * mode when it names a repository, as it reads with the owner's account. A change or a push of that tool asks in each
+ * mode whatever an allow rule says, its card saying what it acts on (`changesGithub`). Memory tools run. A tool
  * module's or an MCP server's tool, which no reader can judge, goes to Auto's check in `auto`, asks in `default` and
  * `ask`, and is refused in `dontAsk` unless an allow rule covers it.
  *
@@ -96,6 +97,7 @@ const UNNAMED = "its name can't be written in a rule, so no rule covers it"
 /** Why reading a repository the call names asks. Its card offers no rule: one for the tool would cover every
  *  repository. */
 const NAMED_REPOSITORY = "it names a repository, which may not be this folder's"
+const PUBLISHES = "it changes GitHub with the owner's account"
 const UNREAD = "its arguments couldn't be read"
 const UNKNOWN_FLOW = "which flow file this is isn't known"
 const UNREAD_COMMAND = "Not run: the command reader couldn't read what this terminal call would act on."
@@ -141,8 +143,26 @@ export function decideCall(call: ToolCall, policy: CallPolicy): CallDecision {
   const own = policy.rules.filter((r) => r.kind === "tool" && toolRuleMatches(r.pattern, words))
   const asked = own.find((r) => r.effect === "ask") ?? (files && ruleOn("ask", files.own, policy)?.rule)
   if (asked) return asks(`an ask rule: ${asked.pattern}`)
+  if (changesGithub(call)) return asks(PUBLISHES)
   if (own.some((r) => r.effect === "allow")) return { verdict: "run", note: BY_RULE }
   return row(call, words, policy.mode, asks)
+}
+
+/** Whether `source` is the office's `github` tool. Alone in its group and named as it, yian gives it no group. */
+function isGithub(source: ToolSource): boolean {
+  return source.kind === "host" && source.tool === "github" && (source.group === null || source.group === "github")
+}
+
+/** Whether `call` is a change or a push of the `github` tool, read from its arguments alone: anything but a plain read. */
+export function changesGithub({ source, arguments: args }: Pick<ToolCall, "source" | "arguments">): boolean {
+  return isGithub(source) && args !== null && githubWrites(args)
+}
+
+/** Whether a call of the `github` tool with `args` may change something. The tool itself runs none of these that nobody
+ *  approved. */
+export function githubWrites(args: Readonly<Record<string, unknown>>): boolean {
+  const { method = null, push = null } = args
+  return push !== null || (method !== null && method !== "GET")
 }
 
 /** The refusal of a call of `words` by a deny rule that names it, or null. */
@@ -236,8 +256,7 @@ function row(
     if (source.group === SOP_START.group && source.tool === SOP_START.tool) {
       return mode === "ask" ? asks("Ask mode", exact) : { verdict: "run", note: null }
     }
-    // Alone in its group and named as it, yian gives it no group.
-    if (source.tool === "github" && (source.group === null || source.group === "github")) {
+    if (isGithub(source)) {
       const other = call.arguments?.repository
       return other === undefined || other === null ? { verdict: "run", note: READ_ONLY } : asks(NAMED_REPOSITORY)
     }
