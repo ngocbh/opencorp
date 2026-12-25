@@ -305,10 +305,11 @@ thread answers to them.
 - **What refuses it**, before anything is stored, with the reason: the SOP doesn't pass the company's lint at the
   thread's commit, isn't listed there, is no longer listed in `person.yaml`, is given an input its flow doesn't take
   or inputs that don't fit its types or `asserts:`, or already runs up the chain of threads it would start from; or
-  the thread's person isn't your CEO or a person your employee reports to. So does a rule: a deny rule on a tool or flow
-  that the flow's own steps call refuses it in every mode, and in `dontAsk` allow rules must cover each module and MCP
-  tool they call, as for a [granted flow](/instruments/#the-mode). A queued start is judged by the rules again when its
-  turn comes, and the thread fails with the reason if they refuse it; an ask rule doesn't ask a second time.
+  the thread's person isn't your CEO or a person your employee reports to. So does a rule: a deny rule on
+  [the flow's file](/instruments/#rules-on-a-flow), or on a tool or flow that its own steps call, refuses it in every
+  mode, and in `dontAsk` allow rules must cover each module and MCP tool they call, as for a
+  [granted flow](/instruments/#the-mode). A queued start is judged by the rules again when its turn comes, and the
+  thread fails with the reason if they refuse it; an ask rule doesn't ask a second time.
 - **A tool module's alias.** Rules name a module by its alias, and a module is its file in the company repo (a link
   counts as the file it leads to, which must be a regular file in the repo). A start is refused when a module the SOP
   reaches is imported under another alias by any flow the company lists or keeps in `shared/flows/`,

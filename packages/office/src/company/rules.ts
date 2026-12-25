@@ -14,7 +14,8 @@
  * A `tool` rule matches a tool call by its words (`toolWords`): its source's kind, then the names its source gives
  * it, so `host codex start`, `mcp github *` or `module crm quote`, where a last `*` stands for one or more further
  * words (`toolRuleMatches`). An SOP's start adds the SOP it starts (`host sop start review`). Lint warns of one that no
- * call's words can match.
+ * call's words can match. One on a flow's file (`flow shared/flows/deploy.yaml`, `ruledFlow`) matches each call that
+ * runs the file, whatever it is called by (`ruledAt`), and lint refuses one whose path names no file.
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -25,6 +26,7 @@ import {
 import { z } from "zod"
 import { actorLine } from "./access.ts"
 import { readYaml, writeYaml } from "./flow_yaml.ts"
+import { repoFile } from "./flows.ts"
 import type { CompanyGit } from "./git.ts"
 import { parseFile, type RepoIssue, repoIssue } from "./issues.ts"
 import { asOverseer, cloneFile, RulesRefused, writeFile } from "./overseen.ts"
@@ -114,7 +116,7 @@ export function loadRules(
     if (words.some((word, j) => word.includes("*") && !(word === "*" && j === words.length - 1))) {
       warnings.push(repoIssue(file, "rules.literal_star", at + LITERAL_STAR, "warning"))
     }
-    if (rule.data.kind === "tool" && !fitsSomeCall(words)) {
+    if (rule.data.kind === "tool" && ruledFlow(rule.data) === null && !fitsSomeCall(words)) {
       warnings.push(repoIssue(file, "rules.tool_pattern", at + TOOL_PATTERN, "warning"))
     }
   }
@@ -178,6 +180,75 @@ export function toolRuleMatches(pattern: string, words: KnownWords | null): bool
   if (want === null || words === null) return false
   const sopStart = words.length === SOP_START.length + 1 && SOP_START.every((word, i) => words[i] === word)
   return wordsMatch(want, words) || (sopStart && wordsMatch(want, words.slice(0, SOP_START.length)))
+}
+
+/** The flow files that a flow's call runs, by repo path (`repoFile`), null for one that can't be told: `own`, the files
+ *  the flow is written in (its own and, for a filled one, those that fill it), and `steps`, those of the flows its own
+ *  steps call in turn. */
+export interface FlowFiles {
+  readonly own: readonly (string | null)[]
+  readonly steps: readonly (string | null)[]
+}
+
+/** The file that tool rule `rule` on a flow names, by repo path: all after `flow`, when it holds a `/` or ends in `.yaml`
+ *  or `.yml`, which no flow's name does that an agent can call. Null for any other rule. */
+export function ruledFlow({ kind, pattern }: Pick<RuleText, "kind" | "pattern">): string | null {
+  const named = pattern.startsWith("flow ") ? pattern.slice("flow ".length) : ""
+  return kind === "tool" && (named.includes("/") || /\.ya?ml$/u.test(named)) ? named : null
+}
+
+/** The repo path of the file that `named`, a rule's path (`ruledFlow`), leads to in `root`, a tree of the company repo;
+ *  null when it names no file there: an absolute path, one out of the repo, or a link out of it or to nowhere. */
+export function ruledFile(root: string, named: string): string | null {
+  const at = path.normalize(named)
+  return path.isAbsolute(at) || at === ".." || at.startsWith(`..${path.sep}`) ? null : repoFile(root, at)
+}
+
+/** Where a rule on a flow's file points, for the runs of one commit: the file of that commit that its path leads to
+ *  there (`own`), and the one at the path it leads to at HEAD (`now`), another when a link changed; null for none.
+ *  `kept` is null while the path leads to the same file with the same content in both. Else it holds the files of the
+ *  run's commit that HEAD has at the same path with the same content: any other may be the one the rule means, moved or
+ *  changed since. */
+export interface RuledPlace {
+  readonly own: string | null
+  readonly now: string | null
+  readonly kept: ReadonlySet<string> | null
+}
+/** The places of rules on flow files, by pattern. A rule with none names no file at HEAD. */
+export type RuledPlaces = ReadonlyMap<string, RuledPlace>
+
+/** The places that the rules of `rules` on flow files have for runs of `commit`, with the company at `head`. */
+export async function ruledPlaces(
+  git: CompanyGit,
+  rules: readonly RuleText[],
+  commit: string,
+  head: string,
+): Promise<RuledPlaces> {
+  const places = new Map<string, RuledPlace>()
+  const ruled = rules.flatMap((rule) => ruledFlow(rule) ?? [])
+  if (ruled.length === 0) return places
+  const [latest, pin] = [await git.pin(head), await git.pin(commit)]
+  const blobs = async (of: string) =>
+    new Map((await git.listTree(of)).flatMap((e) => (e.type === "file" ? [[e.path, e.blob] as const] : [])))
+  const [atHead, inRun] = commit === head ? [null, null] : [await blobs(head), await blobs(commit)]
+  const kept = inRun && new Set([...inRun].flatMap(([file, blob]) => (atHead!.get(file) === blob ? [file] : [])))
+  for (const named of ruled) {
+    const at = ruledFile(latest, named)
+    if (at === null) continue
+    const own = ruledFile(pin, named)
+    const blob = own === null ? undefined : inRun?.get(own)
+    const same = own === at && blob !== undefined && blob === atHead?.get(at)
+    places.set(`flow ${named}`, { own, now: ruledFile(pin, at), kept: same ? null : kept })
+  }
+  return places
+}
+
+/** Whether a rule on a flow's file that points to `place` (undefined: to no file at HEAD, so to any) may name one of the
+ *  flow files `files`, and where the first such is in it; -1 when it names none. Null for `files` is any file. */
+export function ruledAt(place: RuledPlace | undefined, files: readonly (string | null)[]): number {
+  return files.findIndex((file) =>
+    place === undefined || file === null || file === place.own || file === place.now
+    || (place.kept !== null && !place.kept.has(file)))
 }
 
 /** Whether tool rule `pattern` could match a call of which only `words` are known: whether it matches them once each

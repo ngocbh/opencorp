@@ -27,7 +27,7 @@ import type { CompanyGit } from "../../company/git.ts"
 import type { CompanySnapshots } from "../../company/snapshot.ts"
 import { type CompanyRepo, loadRepo, missingPerson, personRemoved } from "../../company/loader.ts"
 import {
-  readRules, removeRule as removeAgentRule, RulesRefused, type StepCall, unloaded,
+  readRules, removeRule as removeAgentRule, RulesRefused, ruledPlaces, type StepCall, unloaded,
 } from "../../company/rules.ts"
 import { loadConfined } from "../../company/flows.ts"
 import type { Bus } from "../../runtime/bus.ts"
@@ -644,7 +644,8 @@ export class ChatHarness implements SessionHarness {
     }
     const repo = commit === head ? atHead : loadRepo(pin)
     this.#checkDenied(repo, handle, cwd)
-    const loaded = await sopAt(repo, pin, handle, sop, { head: atHead, log: this.log })
+    const start = await sopAt(repo, pin, handle, sop, { head: atHead, log: this.log })
+    const loaded = start.flow
     if (!person.sops.some((entry) => sopName(entry) === sop)) {
       throw new HarnessError(422, "unknown_sop", `@${handle} no longer lists the SOP ${sop}`)
     }
@@ -660,7 +661,8 @@ export class ChatHarness implements SessionHarness {
     const given = startInputs(sop, loaded, inputs, { employee, handle, repo })
     const stored = await checkStartInputs(sop, loaded, shape, given, bound, cwd)
     if (from !== null) checkSopCycle(this.store, sop, from, fromThread!.runId)
-    const files = await readRules(git, handle, head)
+    const read = await readRules(git, handle, head)
+    const files = { ...read, places: await ruledPlaces(git, read.rules, commit, head) }
     const model = inherited.trusted
       ? { connection: from!.connection ?? OFFICE, model: from!.model, note: null }
       : await this.choose(person, null, null)
@@ -675,7 +677,7 @@ export class ChatHarness implements SessionHarness {
     // a mode or rule its approver tightened meanwhile holds.
     const trust = inherited.trusted ? this.#trustNow(from!, inherited) : inherited
     const card = key === null ? undefined : this.store.getQuestionByCall(key)
-    judgeStart(sop, loaded, trust, files, { employee, card })
+    judgeStart(sop, start, trust, files, { employee, card })
     const t = now()
     const node = key === null ? null : callNode(fromThread!.runId, key)
     const startedFrom =

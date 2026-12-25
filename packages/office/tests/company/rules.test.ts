@@ -8,8 +8,8 @@ import { CompanyGit, type LockedGit } from "../../src/company/git.ts"
 import { lint } from "../../src/company/lint.ts"
 import { loadRepo } from "../../src/company/loader.ts"
 import {
-  addRules, COMPANY_RULES, MAX_RULES_BYTES, readRules, removeRule, RulesRefused, rulesPath, toolRuleCouldMatch,
-  toolRuleMatches, toolWords,
+  addRules, COMPANY_RULES, MAX_RULES_BYTES, readRules, removeRule, ruledAt, ruledFlow, ruledPlaces, RulesRefused, rulesPath,
+  toolRuleCouldMatch, toolRuleMatches, toolWords,
 } from "../../src/company/rules.ts"
 import { tempDir } from "../helpers.ts"
 import { git, makeCompany, person } from "./helpers.ts"
@@ -189,6 +189,70 @@ test("an SOP's start is a host call that names the SOP, so a rule can name one S
   // Only an SOP's start takes a word from its arguments.
   expect(toolWords({ kind: "host", group: "codex", tool: "start" }, { sop: "review" })).toEqual(["host", "codex", "start"])
   expect(toolWords({ kind: "host", group: "sop", tool: "stop" }, { sop: "review" })).toEqual(["host", "sop", "stop"])
+})
+
+test("a tool rule on a flow names a file when it holds a / or ends in .yaml or .yml, and a flow's name otherwise", () => {
+  const named = (pattern: string, kind: "tool" | "command" = "tool") => ruledFlow({ kind, pattern })
+  for (const file of ["shared/flows/deploy.yaml", "deploy.yaml", "deploy.yml", "./a/b", "shared/my flows/deploy.yaml"]) {
+    expect(named(`flow ${file}`)).toBe(file)
+  }
+  for (const pattern of ["flow deploy", "flow billing quote", "flow *", "*", "flow", "host a/b", "mcp files x.yaml", "flows a/b"]) {
+    expect([pattern, named(pattern)]).toEqual([pattern, null])
+  }
+  expect(named("flow shared/flows/deploy.yaml", "command")).toBeNull()
+})
+
+/** Changes of a company whose runs started on a commit with the flows deploy, send and old, and alias.yaml, a link to
+ *  deploy.yaml; the flow a deny rule names after each; and which of the run's flows it then may name. */
+const MOVES: [what: string, change: (flows: string) => void, named: string, hits: string[]][] = [
+  ["no change", () => {}, "deploy", ["deploy"]],
+  ["no change, and a rule on a link", () => {}, "alias", ["deploy"]],
+  ["an edit of its file", (flows) => edit(flows, "deploy"), "deploy", ["deploy"]],
+  ["an edit and a removal of others", (flows) => [edit(flows, "send"), remove(flows, "old")], "deploy", ["deploy"]],
+  ["an edit of its file and a removal of another", (flows) => [edit(flows, "deploy"), remove(flows, "old")], "deploy", ["deploy", "old"]],
+  ["a move of its file", (flows) => move(flows, "deploy", "launch"), "launch", ["deploy"]],
+  ["a move of its file to where another was", (flows) => move(flows, "deploy", "send"), "send", ["deploy", "send"]],
+  // The same text at another path counts as a move.
+  ["a move of its file to where a link to it was", (flows) => [move(flows, "deploy", "alias"), remove(flows, "old")], "alias", ["deploy", "old"]],
+  ["a move of its file, a new one left at its path", (flows) => [move(flows, "deploy", "launch"), edit(flows, "deploy")], "launch", ["deploy"]],
+  ["an edit of its file and of another", (flows) => [edit(flows, "deploy"), edit(flows, "old")], "deploy", ["deploy", "old"]],
+  ["a new link to its file", (flows) => link(flows, "linked", "send"), "linked", ["send"]],
+  ["a link to its file where another was", (flows) => link(flows, "send", "deploy"), "send", ["deploy", "send"]],
+  ["a link that now leads to another", (flows) => link(flows, "alias", "send"), "alias", ["deploy", "send"]],
+  ["a removal of its file", (flows) => remove(flows, "deploy"), "deploy", ["deploy", "send", "old"]],
+]
+const flowFile = (flows: string, name: string) => path.join(flows, `${name}.yaml`)
+const edit = (flows: string, name: string) => fs.appendFileSync(flowFile(flows, name), "name: edited\n")
+const remove = (flows: string, name: string) => fs.rmSync(flowFile(flows, name), { force: true })
+const move = (flows: string, from: string, to: string) => fs.renameSync(flowFile(flows, from), flowFile(flows, to))
+const link = (flows: string, name: string, to: string) => {
+  remove(flows, name)
+  fs.symlinkSync(`${to}.yaml`, flowFile(flows, name))
+}
+test.each(MOVES)("after %s a rule on a flow's file names that file of the run's commit, or what may be it", async (_what, change, named, hits) => {
+  const names = ["deploy", "send", "old"]
+  const { root, g } = setup(Object.fromEntries(names.map((name) => [`shared/flows/${name}.yaml`, `id: ${name}\n`])))
+  const flows = path.join(root, "shared/flows")
+  const commit = async () => {
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "--allow-empty", "-m", "moves on")
+    return g.head()
+  }
+  link(flows, "alias", "deploy")
+  const before = await commit()
+  change(flows)
+  const pattern = `flow shared/flows/${named}.yaml`
+  const place = (await ruledPlaces(g, [{ effect: "deny", kind: "tool", pattern }], before, await commit())).get(pattern)
+  expect(names.filter((name) => ruledAt(place, [`shared/flows/${name}.yaml`]) === 0)).toEqual(hits)
+  // A file that isn't known may be any.
+  expect([ruledAt(place, []), ruledAt(place, [null])]).toEqual([-1, 0])
+})
+
+test("a company with no rule on a flow's file reads no commit for one", async () => {
+  const { g } = setup()
+  const rules = [{ effect: "deny", kind: "tool", pattern: "flow deploy" }, { effect: "deny", kind: "command", pattern: "rm a/b" }] as const
+  const none = new Proxy(g, { get: () => { throw new Error("the repo was read") } })
+  expect(await ruledPlaces(none, rules, "HEAD", "HEAD")).toEqual(new Map())
 })
 
 test("removing a rule commits the agent's file without it", async () => {

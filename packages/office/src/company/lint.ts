@@ -19,7 +19,7 @@ import { type RepoIssue, repoIssue } from "./issues.ts"
 import { type CompanyRepo, profilePath } from "./loader.ts"
 import { labelProblems, MCP_SERVER_NAME, shownAssetToolName, TOOL_NAME } from "./naming.ts"
 import { ProfileFolder } from "./profile.ts"
-import { COMPANY_RULES, inTree, loadRules, rulesPath } from "./rules.ts"
+import { COMPANY_RULES, inTree, loadRules, ruledFile, ruledFlow, rulesPath } from "./rules.ts"
 import { NotesFolder } from "./sop_notes.ts"
 import { sharedFlow } from "./template.ts"
 
@@ -1018,14 +1018,24 @@ function within(p: string, root: string): boolean {
 
 /** The company's `rules.yaml` and each person's `people/<handle>/rules.yaml` load, read as the office reads them at a
  *  commit (`inTree`): while one doesn't, every command of the sessions it covers asks. A `*` that isn't a pattern's
- *  last word on its own is a warning: it matches only a literal `*`. */
+ *  last word on its own is a warning: it matches only a literal `*`. A rule on a flow's file names one in the repo: while
+ *  a deny rule doesn't, every flow call is refused, as any flow may be the one it means. */
 function* checkRules(repo: CompanyRepo): Iterable<RepoIssue> {
   const files: [string, "agent" | "company"][] = [[COMPANY_RULES, "company"]]
   for (const [handle] of sorted(repo.people)) files.push([rulesPath(handle), "agent"])
   for (const [rel, source] of files) {
     const read = loadRules(rel, inTree(repo.root, rel), source)
-    if ("issue" in read) yield read.issue
-    else yield* read.warnings
+    if ("issue" in read) {
+      yield read.issue
+      continue
+    }
+    yield* read.warnings
+    for (const [i, rule] of read.rules.entries()) {
+      const named = ruledFlow(rule)
+      if (named === null || ruledFile(repo.root, named) !== null) continue
+      yield repoIssue(rel, "rules.flow_file", `rule ${i + 1}: pattern: names no flow file in the repo; write all of the`
+        + " file's path, such as flow shared/flows/deploy.yaml, and change it with the file's, or remove the rule")
+    }
   }
 }
 

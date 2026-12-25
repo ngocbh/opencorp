@@ -9,7 +9,8 @@ import { oversees } from "../../company/access.ts"
 import { CompanyRepoBusy, type CompanyGit } from "../../company/git.ts"
 import { type CompanyRepo, loadRepo } from "../../company/loader.ts"
 import {
-  addRules, readRules, removeRule, type Rule as SavedRule, RulesRefused, unloaded, UNREADABLE,
+  addRules, readRules, removeRule, type RuledPlaces, ruledPlaces, type Rule as SavedRule, RulesRefused, unloaded,
+  UNREADABLE,
 } from "../../company/rules.ts"
 import type { SummaryProbe } from "../../models/check.ts"
 import { type CapPrices, type Connections, runsOnSubscription } from "../../models/connections.ts"
@@ -113,8 +114,9 @@ export class ChatApprovals {
   readonly #git: CompanyGit
   readonly #handle: string
   readonly #log: (line: string) => void
-  /** The agent's and the company's rules as last read at HEAD, and the files that didn't load; null until read. */
-  #files: { rules: SavedRule[]; errors: RuleFileError[] } | null = null
+  /** The agent's and the company's rules as last read at HEAD, the files that didn't load, and where the rules on flow
+   *  files point for the session's runs, unless that couldn't be read; null until read. */
+  #files: { rules: SavedRule[]; errors: RuleFileError[]; places?: RuledPlaces } | null = null
   /** The commit `#files` were read at, so they are read again only once HEAD moved; null when a read of it failed. */
   #readAt: string | null = null
   /** How many reads of the files have started, and which one `#files` holds: an older read that ends late never
@@ -235,11 +237,12 @@ export class ChatApprovals {
       return
     }
     const { rules, errors } = await readRules(this.#git, this.#handle, head ?? "HEAD")
+    const places = await ruledPlaces(this.#git, rules, this.#session().repo_commit, head ?? "HEAD").catch(() => undefined)
     if (n < this.#applied) return
     const unread = errors.filter((file) => file.message === UNREADABLE)
     const kept = this.#files?.rules.filter((rule) => unread.some((file) => file.source === rule.source)) ?? []
-    this.#files = { rules: [...rules, ...kept], errors }
-    this.#readAt = unread.length === 0 ? head : null
+    this.#files = { rules: [...rules, ...kept], errors, places }
+    this.#readAt = unread.length === 0 && places !== undefined ? head : null
     this.#applied = n
   }
 
@@ -382,7 +385,8 @@ export class ChatApprovals {
 
   /** What the gate decides by now: the session's mode, its rules and why every call asks, if one does. */
   #policy(): CallPolicy {
-    return { mode: this.#mode(), rules: this.#rules(), blocked: this.#blocked() }
+    const places = this.#files?.places
+    return { mode: this.#mode(), rules: this.#rules(), blocked: this.#blocked(), ...(places && { places }) }
   }
 
   /** The session's mode as its calls are decided: an ask thread's is `dontAsk` whatever its row says, since it asks

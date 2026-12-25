@@ -24,7 +24,7 @@ import {
   tool,
 } from "@ngocbh/yian/tools"
 import { z } from "zod"
-import { fitsSomeCall, type KnownWords } from "../../company/rules.ts"
+import { fitsSomeCall, type FlowFiles, type KnownWords } from "../../company/rules.ts"
 import { ABORT_WHYS, type AbortWhy, ToolAborted } from "../../util/aborts.ts"
 import { repr } from "../../util/redact.ts"
 import { ChannelClosed, type Channel, type Frame } from "./channel.ts"
@@ -398,32 +398,41 @@ export function gateHook(
   {
     timeoutMs = GATE_TIMEOUT_MS,
     wraps,
+    files,
   }: {
     timeoutMs?: number
     /** For a flow's call, what the flow's own steps call (`wraps`), by the words a rule names each by: null when they
      *  can't be read, undefined for a call that isn't a flow's. */
     wraps?: (call: GatedCall) => Promise<readonly KnownWords[] | null | undefined>
+    /** For a flow's call, the flow files it runs: null when they can't be read. */
+    files?: (call: GatedCall) => Promise<FlowFiles | null>
   } = {},
 ): (call: GatedCall, ctx: GateContext) => Promise<GateDecision> {
   return async (call, ctx) => {
     const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(timeoutMs)])
-    const wrapped = call.source.kind === "flow" ? await readWraps(wraps, call) : undefined
-    const request = { call: wireCall(call), ...(wrapped === undefined ? {} : { wraps: wrapped }) }
+    const steps = call.source.kind === "flow"
+      ? { wraps: await readSteps(wraps, call), files: await readSteps(files, call) }
+      : {}
+    const request = { call: wireCall(call), ...steps }
     return decisionOf(await rpc.request("gate_call", request, { signal }))
   }
 }
 
 /** The office's `GatedCall`: yian's, and, for a flow's call, what the flow's own steps call, by the words a rule names
- *  each by (`KnownWords`); null or absent when they couldn't be read. */
-export type OfficeGatedCall = GatedCall & { readonly wraps?: readonly KnownWords[] | null }
+ *  each by (`KnownWords`), and the flow files the call runs; each null or absent when it couldn't be read. */
+export type OfficeGatedCall = GatedCall & {
+  readonly wraps?: readonly KnownWords[] | null
+  readonly files?: FlowFiles | null
+}
 
-/** `wraps(call)`, or null when there is none or it fails: what can't be read counts as calling everything. */
-async function readWraps(
-  wraps: ((call: GatedCall) => Promise<readonly KnownWords[] | null | undefined>) | undefined,
+/** `read(call)`, or null when there is none or it fails: what can't be read counts as calling everything, and as any
+ *  flow file. */
+async function readSteps<T>(
+  read: ((call: GatedCall) => Promise<T | null | undefined>) | undefined,
   call: GatedCall,
-): Promise<readonly KnownWords[] | null> {
+): Promise<T | null> {
   try {
-    return (await wraps?.(call)) ?? null
+    return (await read?.(call)) ?? null
   } catch {
     return null
   }
@@ -442,6 +451,12 @@ function wrapsOf(raw: unknown): readonly KnownWords[] | null {
   const isCall = (words: unknown) =>
     Array.isArray(words) && words.length > 0 && words.every(isWord) && fitsSomeCall(words)
   return raw.every(isCall) ? raw : null
+}
+
+/** A `gate_call` request's `files`: the flow files the call runs, or null for one that is null, malformed or too big. */
+function filesOf(raw: unknown): FlowFiles | null {
+  const read = WireFiles.safeParse(raw)
+  return read.success ? read.data : null
 }
 
 /** `call` in the wire's field names. */
@@ -504,6 +519,11 @@ const WireSource = z.discriminatedUnion("kind", [
     fillings: z.array(nonEmpty.nullable()),
   }),
 ])
+/** The repo paths of a flow call's files, null for one that isn't known; the called flow always has a file. */
+const WireFiles = z.strictObject({
+  own: z.array(nonEmpty.nullable()).min(1).max(MAX_WRAPS),
+  steps: z.array(nonEmpty.nullable()).max(MAX_WRAPS),
+})
 /** A `gate_call` request's `call`. `arguments` is the model's, kept as sent; `target` is what the tool's `gateTarget`
  *  says the call acts on, null when it says nothing. */
 const WireCall = z.strictObject({
@@ -959,8 +979,9 @@ function requestArgs(kind: RequestType, frame: Frame): RequestArgs {
     }
     case "gate_call": {
       const call = gatedCall(need("call", isPlainObject))
-      // A flow's call names what its own steps call; with nothing sent, they count as unread.
-      return { kind, call: call.source.kind === "flow" ? { ...call, wraps: wrapsOf(frame.wraps) } : call }
+      // A flow's call names what its own steps call and the files it runs; with nothing sent, they count as unread.
+      if (call.source.kind !== "flow") return { kind, call }
+      return { kind, call: { ...call, wraps: wrapsOf(frame.wraps), files: filesOf(frame.files) } }
     }
     default:
       return { kind: "memory", request: memoryRequest(kind, need, maybe) }
