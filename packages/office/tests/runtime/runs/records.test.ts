@@ -181,6 +181,20 @@ test("an earlier run of a live session with no outcome is interrupted", () => {
   })
 })
 
+test("a live session's current run, let go by the office's stop, shows stopped, with nothing logged", () => {
+  const yian = yianOf([], () => inspection({ status: "crashed" }))
+  const lines: string[] = []
+  for (const status of ["queued", "waiting", "busy"] as const) {
+    const s = session({ status, run_ids: ["R"] })
+    expect(statusOf(row(s, "R"), s, new Live(), yian, (line) => lines.push(line))).toMatchObject({
+      status: "interrupted",
+      reason: STOPPED,
+      failedNode: null,
+    })
+  }
+  expect(lines).toEqual([])
+})
+
 test("current nodes by status", () => {
   const sid = newId()
   const card = question(sid, { run_id: "R", source: "ask", node_id: "chat#3/setup" })

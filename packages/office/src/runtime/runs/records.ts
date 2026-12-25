@@ -269,6 +269,10 @@ export function statusOf(
       }
     case "stopped":
       return { status: "interrupted", reason: STOPPED, failedNode: null, yian: run }
+    case "crashed":
+      // The office's stop let it go, or its worker died: its session goes on with it, once it can.
+      if (session?.run_ids.at(-1) !== row.runId || !LIVE.includes(session.status)) break
+      return { status: "interrupted", reason: STOPPED, failedNode: null, yian: run }
     case "waiting": {
       const idle = run.waits.length > 0 && run.waits.every((w) => MAIN_CHAT.isTurn(w.node))
       return { status: idle ? "idle" : "waiting", reason: null, failedNode: null, yian: run }

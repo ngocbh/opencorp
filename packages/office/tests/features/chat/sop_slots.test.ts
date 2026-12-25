@@ -448,7 +448,7 @@ test("a start stored queued when the office stopped is admitted in turn at resto
   expect(h.store.getSession(thread.id)!.run_ids).toHaveLength(1)
 })
 
-test("restore drains in order: the runs that go on, oldest first, a run the office stopped among them, then a start whose run never started, queued again", async () => {
+test("restore drains in order: a run the office's stop cut off, then the runs that go on, oldest first, then a start whose run never started, queued again", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Lost.", hold: true }, { content: "Busy done." }, { content: "Approved." }, { content: "Again." })
   const h = await office(fake, 1)
@@ -492,18 +492,18 @@ test("restore drains in order: the runs that go on, oldest first, a run the offi
   const hold = h.hold()
   const restored = h.harness.restore()
   await hold.entered
-  // The woken thread, the older, advances first; the others wait their turn.
-  expect(jobsSince(h, before)).toEqual([[woken.id, "advance", true]])
+  // The busy thread held its slot as the office went: it has it back first; the others wait their turn.
+  expect(jobsSince(h, before)).toEqual([[busy.id, "advance", true]])
   await restored
-  expect([status(h, busy.id), status(h, never.id)]).toEqual(["queued", "queued"])
+  expect([status(h, woken.id), status(h, never.id)]).toEqual(["queued", "queued"])
   expect(h.store.getRun(old)!.endReason).toBe(COULDNT_START)
   hold.release()
   await rested(h, woken.id)
   await until(h, busy.id, "ended")
   await until(h, never.id, "ended")
   expect(jobsSince(h, before)).toEqual([
-    [woken.id, "advance", true],
     [busy.id, "advance", true],
+    [woken.id, "advance", true],
     [never.id, "chat", true],
   ])
   const runs = h.store.getSession(never.id)!.run_ids
@@ -534,7 +534,7 @@ test("the limit is the company's at HEAD: lowered, running threads keep their sl
   await until(h, (await two.started).id, "ended")
 })
 
-test("a run the cap stopped, raised before a restart, waits for its slot as woken threads do, oldest first, and so does a run the office stopped", async () => {
+test("a run the cap stopped, raised before a restart, waits for its slot as woken threads do, oldest first, after a run the office's stop cut off", async () => {
   const fake = await fakeLlm()
   const gate = capGate()
   fake.script(PRICEY, { content: "Held.", hold: true }, free("Worked."), free("Summed up."))
@@ -564,9 +564,9 @@ test("a run the cap stopped, raised before a restart, waits for its slot as woke
   await until(h, capped.id, "ended")
   await rested(h, woken.id)
   expect(jobsSince(h, before).filter(([, , advanced]) => advanced)).toEqual([
+    [busy.id, "advance", true],
     [woken.id, "advance", true],
     [capped.id, "advance", true],
-    [busy.id, "advance", true],
   ])
   await h.harness.end(woken.id)
 })
@@ -719,7 +719,7 @@ test("a company.yaml at HEAD that doesn't parse keeps the last limit read, not t
   await until(h, two.id, "ended")
 })
 
-test("at restore a run that was in flight when the office crashed gets its slot back first, ahead of an older woken thread", async () => {
+test("at restore a run the office's stop let go at work gets its slot back first, ahead of an older woken thread", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "Lost.", hold: true }, { content: "Summed up." })
   const h = await office(fake, 1)
@@ -731,11 +731,9 @@ test("at restore a run that was in flight when the office crashed gets its slot 
   await rested(h, woken.id, "queued")
   await h.reopen()
   fake.release()
-  // As a crash leaves it: the worker died before it recorded its stop.
+  // Let go, not stopped: its log reads as a crash's.
   const log = runLog(h, crashed.id)
-  const lines = fs.readFileSync(log, "utf8").trimEnd().split("\n")
-  expect(JSON.parse(lines.at(-1)!).kind).toBe("run_stopped")
-  fs.writeFileSync(log, `${lines.slice(0, -1).join("\n")}\n`)
+  expect(fs.readFileSync(log, "utf8")).not.toContain('"kind":"run_stopped"')
   expect(inspectRun(log).status).toBe("crashed")
   const before = h.jobs.length
   await h.harness.restore()

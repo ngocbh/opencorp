@@ -857,7 +857,7 @@ export class SessionActor implements LiveCalls {
   readonly #slotted: boolean
   /** Whether the SOP thread's start waits to be admitted (`#admit`): it is queued, and no run of it has started. */
   #unadmitted: boolean
-  /** Whether restore's advance of the SOP thread resumes a run its log shows in flight or cut off by a crash
+  /** Whether restore's advance of the SOP thread resumes a run that was at work when the office went
    *  (`running`, `crashed`): it asks for a slot ahead of woken threads (`resume`). */
   #resuming = false
   /** Whether `restore` runs: a start it queues again asks for its slot before the restore ends. */
@@ -3251,9 +3251,8 @@ export class SessionActor implements LiveCalls {
       await this.#end(session, this.#chat?.turnWorks(inspection.inFlight) ?? false)
       return
     }
-    // A run its log shows in flight, or cut off by a crash (the reaper killed its worker before this restore), held a
-    // slot when the office went: it asks for one first. A run the stop or the cap stopped is no different from a woken
-    // one.
+    // A run at work when the office went, let go by its stop or cut off by a crash, held a slot then: it asks for one
+    // first. A run the cap stopped is no different from a woken one.
     this.#resuming = status === "running" || status === "crashed"
     try {
       await this.#spawn("advance")

@@ -75,6 +75,9 @@ async function heldFor(reason: keyof typeof REASONS, first: First = () => {}) {
   return { fake, h, id, record: path.join(folder, "held.json"), asked: fake.requests().length }
 }
 
+/** Waits for the office to drop `record`: the raise in it goes just after the chat shows at rest. */
+const dropped = (record: string) => waitFor(() => !fs.existsSync(record), { what: "the record to go" })
+
 /** The text and sender of each of the person's messages the chat shows after "hi". */
 async function sent(h: HarnessOffice, sid: string): Promise<[string, string | null | undefined][]> {
   return (await h.harness.messages(sid))
@@ -110,7 +113,7 @@ test.each(EACH)(
     expect(at).toEqual([1, 1, 1])
     expect(last().indexOf("rome") < last().indexOf("oslo") && last().indexOf("oslo") < last().indexOf("lima")).toBe(true)
     expect(last()).toContain(PNG)
-    expect(fs.existsSync(record)).toBe(false)
+    await dropped(record)
   },
 )
 
@@ -253,7 +256,7 @@ test.each(EACH)(
     expect(await waiting(h, id)).toEqual(waits)
     const since = h.lives.length
     await raised(h, fake, id, asked)
-    expect(fs.existsSync(record)).toBe(false)
+    await dropped(record)
     // A client still showing them hears that a run has them.
     for (const held of [ids[0]!, ids[2]!]) {
       expect(await refusal(h.harness.withdraw(id, held, { by: CEO }))).toStartWith("409 already_read")
@@ -471,7 +474,7 @@ test.each(SEEDED)("a message sent after %s whose image is gone reaches the model
   const words = ["lima", "[image unavailable: its file is gone]", "oslo"]
   expect(times(await raised(h, fake, id, asked), words)).toEqual([1, 1, 1])
   expect((await sent(h, id)).map(([text]) => text)).toEqual(["lima", "oslo"])
-  expect(fs.existsSync(record)).toBe(false)
+  await dropped(record)
 })
 
 const NOT_SENT = "the chat ended over its cost cap"

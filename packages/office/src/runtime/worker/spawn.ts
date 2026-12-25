@@ -422,14 +422,15 @@ export class Worker implements JobWorker {
   }
 }
 
-/** The worker registry, as the office sees it. */
+/** The office's workers, as its stop closes them. */
 export interface WorkerPool {
-  /** Stop every worker; with `detach`, let each go without stopping its run (`WorkerRegistry.closeAll`). */
-  closeAll(ms?: number, options?: { detach?: boolean }): void | Promise<void>
+  /** The office goes away: lets every worker go without stopping its run (`WorkerRegistry.closeAll` with `detach`). */
+  // No argument says so: TypeScript takes an implementation that drops one.
+  closeAll(): void | Promise<void>
 }
 
 /** The office's live workers, at most one per session, each recorded in the store for `reap`. */
-export class WorkerRegistry implements WorkerPool {
+export class WorkerRegistry {
   readonly #store: Store
   readonly #log: SpawnLog
   /** The office's environment its workers start from (`workerEnv`). */

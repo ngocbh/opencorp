@@ -2039,12 +2039,12 @@ export class ChatHarness implements SessionHarness {
    * fails its own session when it can't restore it, so one session never stops another or the office's start: a
    * throw (503 `stopping`) is logged by its type and the next session goes on. Stops once the harness is closed.
    * No slot is granted until every session is restored: each SOP thread whose run must advance asks for one in turn,
-   * oldest first, and the slots then go to the runs their logs show in flight or cut off by a crash (they fit, since no
-   * more ran), then to the other runs that go on, a clean stop's among them, then to queued starts (`SopSlots`). Once
-   * every session is restored, a question addressed to a session that isn't live goes to its asking thread's person,
-   * and the ends and questions still owed to starters go out. With `crashed`, the office before this one didn't stop in
-   * order, which counts against what it went down with (`MAX_CRASHES`): against no thread when it cut a chat's reply
-   * off, as the chats, restored first, rest first.
+   * oldest first, and the slots then go to the runs the office's stop or a crash cut off (they fit, since no more
+   * ran), then to the other runs that go on, then to queued starts (`SopSlots`). Once every session is restored, a
+   * question addressed to a session that isn't live goes to its asking thread's person, and the ends and questions
+   * still owed to starters go out. With `crashed`, the office before this one didn't stop in order, which counts
+   * against what it went down with (`MAX_CRASHES`): against no thread when it cut a chat's reply off, as the chats,
+   * restored first, rest first.
    */
   async restore({ crashed = false }: { crashed?: boolean } = {}): Promise<void> {
     this.#slots.pause()
@@ -2097,10 +2097,11 @@ export class ChatHarness implements SessionHarness {
   /**
    * The office's stop, in Python's order; idempotent. Every later call answers 503 `stopping`; no worker spawns and
    * worker exits are dropped, so no actor retries a death or fails a session on the stop's own exits; the Codex
-   * sessions close, then the workers. Once the workers' channels are closed, worker requests are refused and every
-   * actor closes (a request arriving before then is served). Then it waits, within `STOP_WAIT_MS`, for the worker
-   * requests and office tool bodies still running and for the job each actor ran at its close. A step that fails is
-   * logged by its error's type and the later ones still run, so the stop always resolves.
+   * sessions close, then the workers, each let go without stopping its run. Once the workers' channels are closed,
+   * worker requests are refused and every actor closes (a request arriving before then is served). Then it waits,
+   * within `STOP_WAIT_MS`, for the worker requests and office tool bodies still running and for the job each actor ran
+   * at its close. A step that fails is logged by its error's type and the later ones still run, so the stop always
+   * resolves.
    */
   closeAll(): Promise<void> {
     this.#closed = true
@@ -2116,7 +2117,7 @@ export class ChatHarness implements SessionHarness {
     await this.#step("the claude sessions didn't close", async () => {
       await this.office.claude?.closeAll()
     })
-    await this.#step("the workers didn't close", () => this.registry.closeAll())
+    await this.#step("the workers didn't close", () => this.registry.closeAll(undefined, { detach: true }))
     this.#refusing = true
     await this.#step("the sessions didn't close", () => this.#drain([...this.#actors.values()].map((a) => a.close())))
   }

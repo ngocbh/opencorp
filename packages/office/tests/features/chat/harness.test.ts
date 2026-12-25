@@ -21,6 +21,7 @@ import { type FakeLLM, LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
 import { type OfficeTool, SIGN_IN_UNUSABLE } from "../../../src/runtime/worker/rpc.ts"
 import type { Worker } from "../../../src/runtime/worker/spawn.ts"
+import { EXIT_ORPHANED } from "../../../src/runtime/worker/main.ts"
 import { person } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { CODEX_PERSON, allGone } from "../codex/helpers.ts"
@@ -1375,9 +1376,9 @@ test("close closes the workers even when the codex sessions fail to close", asyn
 /** Runs `fn` in place of `h`'s registry's next `closeAll`, which `fn` gets to call. */
 function duringClose(h: Harness, fn: (close: () => Promise<void>) => Promise<void>): void {
   const close = h.registry.closeAll.bind(h.registry)
-  h.registry.closeAll = async (ms) => {
+  h.registry.closeAll = async (...args) => {
     h.registry.closeAll = close
-    await fn(() => close(ms))
+    await fn(() => close(...args))
   }
 }
 
@@ -2959,7 +2960,8 @@ test("the office stop leaves no parked worker", async () => {
   const began = performance.now()
   await h.harness.closeAll()
   expect(performance.now() - began).toBeLessThan(2000)
-  expect(worker.returncode).toBe(0)
+  // Let go, as an orphan: its run isn't stopped.
+  expect(worker.returncode).toBe(EXIT_ORPHANED)
   expect(h.registry.get(s.id)).toBeUndefined()
   expect(livingWorkers().filter((w) => w.pid === worker.pid)).toEqual([])
   expect(status(h, s.id)).toBe("idle")
