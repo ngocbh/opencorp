@@ -1883,6 +1883,30 @@ test("the MCP line lists each employee's allowed servers and whether each is def
   expect(doctor.mcpCheck(loadRepo(makeCompany()), { codex: [], claude: [] })).toBeNull()
 })
 
+test("doctor says who acts on GitHub as the owner, and warns of a missing sign-in and wider scopes", async () => {
+  const dir = tempDir()
+  const gh = path.join(dir, "gh")
+  const env = { PATH: "/usr/bin:/bin" }
+  const script = (body: string) => fs.writeFileSync(gh, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+  const signedIn = (scopes: string) =>
+    script(`cat <<'EOF'\ngithub.com\n  ✓ Logged in to github.com account acme-owner (keyring)\n  - Token: gho_decoy\n`
+      + `  - Token scopes: ${scopes}\nEOF`)
+  const granted = loadRepo(makeCompany({ "people/minh/person.yaml": person("minh", { tools: ["yian", "github"] }) }))
+  signedIn("'gist', 'read:org', 'repo'")
+  expect(await doctor.githubCheck(granted, gh, env)).toEqual({
+    name: "github", status: "ok", detail: "@minh acts on GitHub as you (acme-owner)",
+  })
+  signedIn("'admin:public_key', 'repo'")
+  expect(await doctor.githubCheck(granted, gh, env)).toEqual({
+    name: "github", status: "warn",
+    detail: "@minh acts on GitHub as you (acme-owner), and your sign-in also holds admin:public_key",
+  })
+  script("exit 1")
+  expect((await doctor.githubCheck(granted, gh, env))!.detail).toContain("isn't signed in")
+  expect((await doctor.githubCheck(granted, undefined, env))!.detail).toContain("isn't on the office's PATH")
+  expect(await doctor.githubCheck(loadRepo(makeCompany()), gh, env)).toBeNull()
+})
+
 test("on Linux, a host list whose programs the office lacks fails doctor, naming each and its package", () => {
   const all = { socat: "/usr/bin/socat", unshare: "/usr/bin/unshare", nsenter: "/usr/bin/nsenter", ip: "/usr/sbin/ip" }
   expect(doctor.hostListCheck("linux", true, all)).toBeNull()

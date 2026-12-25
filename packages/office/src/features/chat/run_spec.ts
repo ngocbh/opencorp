@@ -15,6 +15,7 @@ import type { FlowShape } from "../../company/flow_shape.ts"
 import type { MemoryWrites } from "../../runtime/worker/memory_host.ts"
 import type { Carried, OnQuestion } from "../../runtime/questions/ask.ts"
 import type { QuestionRecord, RunLinkKind, SessionRecord, Store } from "../../runtime/store/store.ts"
+import type { GithubHost } from "../../tools/github.ts"
 import { build } from "../../tools/index.ts"
 import type { WorkspaceTools } from "../../tools/workspace.ts"
 import type { SopHost } from "../../tools/sops.ts"
@@ -67,7 +68,7 @@ const OFFICE_FLOWS: Readonly<Record<string, readonly [string, string][]>> = {
 /** The tool groups of a side chat's runs and of an ask thread's: read-only lookups. */
 const LOOKUP_GROUPS = ["workspace", "work_items"] as const
 /** The tool groups of a main chat's runs, and of an SOP thread's. */
-const MAIN_GROUPS = ["toolbox", "workspace", "terminal", "codex", "claude", "company", "sop"] as const
+const MAIN_GROUPS = ["toolbox", "workspace", "terminal", "codex", "claude", "github", "company", "sop"] as const
 /** The inputs the office binds to an SOP's flow when it declares them: who the employee is, and who it talks with. */
 const SOP_BOUND = ["person", "talking_to"]
 /** The memories the office binds to an SOP's flow when it declares them: its person's profile, which it only reads,
@@ -191,8 +192,8 @@ function profileMemory(git: CompanyGit, handle: string): Record<string, MemoryBa
  * The run spec of a person's main chat, `repo` being the session's pinned commit.
  *
  * The person's main flow, who they are and who they're talking with, their profile as its `profile` memory, their
- * skills, and the toolbox, workspace (the file tools), terminal, codex, claude, company and sop groups; codex is empty
- * without `codex`, claude without `claude`, and sop without `sops` or any of `sopForms`, the forms of the SOPs the
+ * skills, and the toolbox, workspace (the file tools), terminal, codex, claude, github, company and sop groups; codex is empty
+ * without `codex`, claude without `claude`, github without `github`, and sop without `sops` or any of `sopForms`, the forms of the SOPs the
  * person lists at the session's commit. Each run's build binds its permissions to `terminal`, whose commands they
  * gate; an approved call runs there. `asks` makes the ask threads its `ask_question` to an employee opens.
  * Throws `HarnessError` (`422`) when the person isn't in `repo` or has no main flow.
@@ -206,6 +207,7 @@ export function mainSpec({
   terminal,
   codex,
   claude,
+  github,
   monitor,
   carried,
   asks,
@@ -220,6 +222,7 @@ export function mainSpec({
   terminal: Shells
   codex?: Harnessed
   claude?: Harnessed
+  github?: GithubHost
   monitor: Monitor
   carried: Carried
   asks?: AskHost
@@ -242,6 +245,7 @@ export function mainSpec({
       if (permissions !== undefined) terminal.bind(permissions)
       const ctx = {
         store, repo, session, runId, onQuestion, carried, asks, sops, sopForms, monitor, workspace, terminal, codex, claude,
+        github,
       }
       return build(MAIN_GROUPS, ctx)
     },
@@ -516,6 +520,7 @@ export function sopSpec({
   terminal,
   codex,
   claude,
+  github,
   monitor,
   carried,
   asks,
@@ -531,6 +536,7 @@ export function sopSpec({
   terminal: Shells
   codex?: Harnessed
   claude?: Harnessed
+  github?: GithubHost
   monitor: Monitor
   carried: Carried
   asks?: AskHost
@@ -560,6 +566,7 @@ export function sopSpec({
       if (permissions !== undefined) terminal.bind(permissions)
       const ctx = {
         store, repo, session, runId, onQuestion, carried, asks, sops, sopForms, monitor, workspace, terminal, codex, claude,
+        github,
       }
       return build(MAIN_GROUPS, ctx)
     },

@@ -1034,7 +1034,7 @@ test("turn text takes only a str and skips the exit command", async () => {
   expect(seen).toEqual(["hi"])
 })
 
-test("a main run offers toolbox workspace terminal codex claude company and sop in that order", async () => {
+test("a main run offers toolbox workspace terminal codex claude github company and sop in that order", async () => {
   const h = await makeHarness(await fakeLlm())
   const s = await stored(h)
   const groups = (await h.harness.spec(s)).groups({ session: s, runId: "run-1" })
@@ -1045,10 +1045,22 @@ test("a main run offers toolbox workspace terminal codex claude company and sop 
     // Empty: minh uses neither the codex harness nor the claude one.
     ["codex", []],
     ["claude", []],
+    // Empty: minh isn't granted GitHub.
+    ["github", []],
     ["company", ["ask_question", "answer_question", "create_work_item", "comment"]],
     // Empty: minh lists no SOP.
     ["sop", []],
   ])
+})
+
+test("an employee granted GitHub gets the github tool, which reads their folder's repository once the owner is signed in", async () => {
+  const granted = person("minh", { tools: ["yian", "github"] })
+  const h = await makeHarness(await fakeLlm(), { files: { "people/minh/person.yaml": granted } })
+  const s = await stored(h)
+  const { github } = (await h.harness.spec(s)).groups({ session: s, runId: "run-1" })
+  expect(Object.keys(github!)).toEqual(["github"])
+  // The folder is no checkout of a GitHub repository, so nothing is asked of GitHub or its CLI.
+  await expect((async () => github!.github!.call({ path: "issues" }))()).rejects.toThrow("isn't a repository on github.com")
 })
 
 test("a main run of an employee who uses the codex harness offers the codex group's five tools", async () => {

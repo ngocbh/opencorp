@@ -21,8 +21,9 @@ export const Person = z.strictObject({
   sops: z.array(Sop).default(() => []),
   skills: z.array(z.string()).default(() => []),
   /** The harnesses this person's chats may run on: `yian` (their own chat, on the Yian engine), `codex` and
-   *  `claude`. Empty means `yian` alone. */
-  tools: z.array(z.enum(["yian", "codex", "claude"])).default(() => []),
+   *  `claude`. Empty means `yian` alone. `github` is no harness: it lets the person use GitHub with the owner's
+   *  account, through the `github` tool. */
+  tools: z.array(z.enum(["yian", "codex", "claude", "github"])).default(() => []),
   permissions: PersonPermissions.nullable().default(null),
   routines: z.array(Routine).default(() => []),
   provider_policy: z.string().default("default"),

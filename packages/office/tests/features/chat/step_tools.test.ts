@@ -54,7 +54,7 @@ const AGAIN =
 
 /** The template's chat flow, its agent granted the flow defs `defs` by `names` too, with `uses` among its `uses:`. */
 function granting(names: readonly string[], defs: string, uses = ""): string {
-  const tools = "tools: [toolbox, workspace, terminal, codex, claude, company, sop"
+  const tools = "tools: [toolbox, workspace, terminal, codex, claude, github, company, sop"
   const flow = CHAT_FLOW.replace("\ndefs:\n", `\ndefs:\n${defs}`).replace("\nuses:\n", `\nuses:\n${uses}`)
     .replace(`${tools}]`, `${tools}, ${names.join(", ")}]`)
   expect(flow).toContain(`${names.join(", ")}]`)

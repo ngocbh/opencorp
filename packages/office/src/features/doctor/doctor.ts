@@ -4,6 +4,7 @@
  *  sealed shell) or type into its terminal (the sandbox's seccomp filter, or the kernel's TIOCSTI switch), worked
  *  folders, Codex and Claude Code, the MCP servers employees may use, and whether the paths hidden from an employee
  *  who may read the machine stay closed. */
+import { execFile } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -1205,6 +1206,37 @@ export function mcpCheck(
   return { name: "mcp", status: "warn", detail: `${listed}; ${fix}` }
 }
 
+/** The scopes a GitHub sign-in by `gh auth login` asks for; a wider one lets an employee granted GitHub do more. */
+const GH_SCOPES = ["repo", "workflow", "read:org", "gist"]
+
+/**
+ * Which employees in `repo` act on GitHub as the owner (`github` in their `tools`), and whether the GitHub CLI at
+ * `gh` is signed in, in `env`: a warning when it is missing or signed out, or when its token holds scopes beyond
+ * those a plain sign-in asks for. It never shows the token. Null when nobody is granted GitHub.
+ */
+export async function githubCheck(
+  repo: Pick<CompanyRepo, "people">,
+  gh: string | undefined,
+  env: Record<string, string>,
+): Promise<Check | null> {
+  const granted = [...repo.people].filter(([, person]) => person.tools.includes("github")).map(([handle]) => `@${handle}`)
+  if (granted.length === 0) return null
+  const who = granted.sort().join(", ")
+  const warn = (why: string): Check => ({ name: "github", status: "warn", detail: `${who} can't use GitHub: ${why}` })
+  if (gh === undefined) return warn("the GitHub CLI isn't on the office's PATH; install it, then restart the office")
+  const status = await new Promise<string | null>((resolve) => {
+    execFile(gh, ["auth", "status", "--active", "--hostname", "github.com"], { cwd: "/", env, timeout: 15_000 },
+      (error, out) => resolve(error === null ? out : null))
+  })
+  if (status === null) return warn("the GitHub CLI isn't signed in, or couldn't reach GitHub; run `gh auth status`")
+  const account = /account (\S+)/.exec(status)?.[1]
+  const scopes = /Token scopes: (.*)/.exec(status)?.[1]?.match(/[a-z_]+(?::[a-z_]+)?/g) ?? []
+  const wider = scopes.filter((scope) => !GH_SCOPES.includes(scope))
+  const as = `${who} ${granted.length === 1 ? "acts" : "act"} on GitHub as you${account ? ` (${oneLine(account)})` : ""}`
+  if (wider.length === 0) return { name: "github", status: "ok", detail: as }
+  return { name: "github", status: "warn", detail: `${as}, and your sign-in also holds ${wider.join(", ")}` }
+}
+
 /**
  * Whether employees can drive Claude Code, in the environment the office gives it (`env`): the binary on its PATH,
  * refused before it runs if others could change it (`checkHarnessBinary`, with `office`'s others' folders), the
@@ -2010,6 +2042,8 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
     const claudeNames = claudeMcp === null ? null : Object.keys(claudeMcp)
     const line = mcpCheck(company, { codex: codexMcp ?? null, claude: claudeNames })
     if (line !== null) found.push(line)
+    const github = await githubCheck(company, resolveTools(run.env).gh, workerEnv(run.env))
+    if (github !== null) found.push(github)
     const listed = [...company.people.values()].some((p) => typeof personNetwork(p.permissions) === "object")
     const hostList = hostListCheck(host.platform, listed, resolveTools(run.env))
     if (hostList !== null) found.push(hostList)

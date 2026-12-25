@@ -674,6 +674,21 @@ test("an SOP that drives either harness is a lint warning only for a person who 
   }
 })
 
+test("a person granted github whose main flow doesn't offer the tool is a lint warning", async () => {
+  const flow = (tools: string) => MAIN.replace("        steer_inbox: ${input.messages}\n", `$&        tools: [${tools}]\n`)
+  const company = (tools: string, mine: string[]) => loadRepo(makeCompany({
+    "shared/flows/chat.yaml": flow(tools),
+    "people/minh/person.yaml": person("minh", { tools: mine }),
+  }))
+  const found = await lint(company("workspace", ["yian", "github"]))
+  expect(found.map((issue) => [issue.path, issue.code, issue.severity])).toEqual([
+    ["people/minh/person.yaml", "person.github_not_offered", "warning"],
+  ])
+  expect(found[0]!.message).toContain("add github to")
+  expect(await lint(company("workspace, github", ["yian", "github"]))).toEqual([])
+  expect(await lint(company("workspace", ["yian"]))).toEqual([])
+})
+
 test("a main flow that grants an instrument its person doesn't use is no lint finding", async () => {
   const flow = MAIN.replace("        steer_inbox: ${input.messages}\n", "$&        tools: [codex, claude]\n")
   expect(flow).toContain("tools: [codex, claude]")

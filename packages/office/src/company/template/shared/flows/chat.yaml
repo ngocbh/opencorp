@@ -163,7 +163,7 @@ defs:
         background_tools: true
         env:
           max_tool_iterations: 100
-        tools: [toolbox, workspace, terminal, codex, claude, company, sop]
+        tools: [toolbox, workspace, terminal, codex, claude, github, company, sop]
         skills: all
         input:
           # The summary goes as data, in its own user message: one JSON string, so no text in it can
