@@ -82,6 +82,16 @@ export function replaceFile(dir: string, name: string, data: string | Uint8Array
   }
 }
 
+/** Waits until what was just made, renamed or removed in folder `dir` is on disk, so a power cut can't undo it. */
+export function syncFolder(dir: string): void {
+  const fd = fs.openSync(dir, fs.constants.O_RDONLY)
+  try {
+    fs.fsyncSync(fd)
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
 /** Replaces `file` with `data` as a 0600 file, atomically, under its folder's lock; a symlink at `file` is
  *  replaced, not followed. The name `.lock` is reserved for the folder's lock. Rejects with `PrivateFileError`
  *  when `file` is named `.lock` or the folder is not a private directory of this user, the `ENOENT` error

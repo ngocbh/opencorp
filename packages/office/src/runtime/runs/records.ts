@@ -24,7 +24,15 @@ import {
 } from "../store/store.ts"
 import { errorName } from "../worker/rpc.ts"
 import { damageName } from "./index_thread.ts"
-import { COULDNT_RESUME, COULDNT_START, DEBRIEF, FLOWS, OFFICE_STOPPED, WORKER_STOPPED } from "./outcomes.ts"
+import {
+  COULDNT_RESUME,
+  COULDNT_START,
+  DEBRIEF,
+  FLOWS,
+  OFFICE_CRASHED,
+  OFFICE_STOPPED,
+  WORKER_STOPPED,
+} from "./outcomes.ts"
 
 export const NO_OUTCOME = "ended without a recorded outcome"
 /** The most children a run's page shows with it (the newest). */
@@ -42,7 +50,12 @@ export const WARNED_CAP = 10_000
 const READ_TIMEOUT_MS = 500
 const HANDLE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 /** The office end reasons a run shows as failed; a run with one of them and no log never wrote one. */
-export const FAILED_ENDS: ReadonlySet<string> = new Set([COULDNT_START, COULDNT_RESUME, WORKER_STOPPED])
+export const FAILED_ENDS: ReadonlySet<string> = new Set([
+  COULDNT_START,
+  COULDNT_RESUME,
+  OFFICE_CRASHED,
+  WORKER_STOPPED,
+])
 /** The statuses nothing moves a run on from: yian's ends, and `unstarted`, a log cut inside its run start, which
  *  `advance`, deliveries and `cancel` all refuse. */
 export const FINAL: ReadonlySet<RunStatus> = new Set(["succeeded", "failed", "cancelled", "unstarted"])

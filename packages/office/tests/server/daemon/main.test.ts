@@ -867,6 +867,38 @@ test("build office restores codex sessions on start before the cards sweep", asy
   expect(office.store.listWorkers()).toEqual([])
 })
 
+test("a start takes the mark of an office that stopped in order; one that fails before its restore leaves what it found", async () => {
+  const dir = home()
+  const { stopped } = new OfficePaths(dir)
+  const out = collect()
+  const fails = (register: Extension["register"]) =>
+    inProcess(() => main(["--home", dir], { write: out.write, extensions: [{ name: "x", register }] }))
+  const throws = () => {
+    throw new RuntimeError("no model key")
+  }
+  const crashed: boolean[] = []
+  const start = (then = () => {}) =>
+    fails((office) => {
+      const harness = office.harness as ChatHarness
+      spyOn(harness, "restore").mockImplementation(async (given) => {
+        crashed.push(given!.crashed!)
+        expect(fs.existsSync(stopped)).toBe(false)
+        then()
+      })
+      office.onStart.push(throws)
+    })
+  // The first start finds no mark, and stops in order, though it failed after its restore.
+  await start()
+  expect(fs.existsSync(stopped)).toBe(true)
+  await fails((office) => void office.onStart.unshift(throws))
+  expect(fs.existsSync(stopped)).toBe(true)
+  await start()
+  fs.rmSync(stopped)
+  await fails((office) => void office.onStart.unshift(throws))
+  expect(fs.existsSync(stopped)).toBe(false)
+  expect(crashed).toEqual([true, false])
+})
+
 test("a start marks the terminal records an earlier office left running as interrupted, before the restore, each command they cut off kept with no exit", async () => {
   let office: Office | undefined
   onTestFinished(async () => {

@@ -3,6 +3,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "bun:test"
+import { CRASHED_NOTE } from "../../src/features/chat/session_actor.ts"
 import { newToken, tokenSha256 } from "../../src/runtime/auth/tokens.ts"
 import { git, gitStatus, startMerge, stashPopConflict } from "../company/helpers.ts"
 import { waitFor } from "../helpers.ts"
@@ -163,6 +164,64 @@ test(
     fake.script({ content: "Next." })
     await office.prompt(sid, "second")
     await office.settled(sid, ["One.", "Resumed.", "Next."])
+  },
+  TIMEOUT,
+)
+
+/** SIGKILLs the office, waits for its worker of session `sid` to exit, and starts it again. */
+async function crash(office: RunningOffice, sid: string, cwd: string): Promise<void> {
+  const orphan = await office.worker(sid)
+  await office.killOffice()
+  await waitFor(() => !alive(orphan), { timeout: 40_000, what: "the orphaned worker to exit when its office dies" })
+  await office.opencorp(["start"], { cwd })
+}
+
+test(
+  "a reply whose office is killed under it twice isn't tried again by itself; the next message goes on from it",
+  async () => {
+    const office = await openOffice()
+    const workspace = folder(path.join(office.root, "project"))
+    const fake = office.llm
+    const sid = await firstTurn(office, workspace)
+    fake.script({ content: "Lost.", hold: true }, { content: "Lost again.", hold: true })
+    await office.prompt(sid, "mid-turn")
+    await fake.waitForRequests(2, 40_000)
+    await crash(office, sid, workspace)
+    await fake.waitForRequests(3, 40_000)
+    await crash(office, sid, workspace)
+    expect([await office.status(sid), (await office.session(sid)).model_note]).toEqual(["idle", CRASHED_NOTE])
+    await office.opencorp(["restart"], { cwd: workspace })
+    expect([await office.status(sid), (await office.session(sid)).model_note]).toEqual(["idle", CRASHED_NOTE])
+    expect(fake.requests()).toHaveLength(3)
+    fake.script({ content: "Done." })
+    await office.prompt(sid, "go on")
+    await office.settled(sid, ["One.", "Done."])
+    for (const said of ["mid-turn", "go on"]) expect(asked(fake.requests()[3]!)).toContain(said)
+    expect((await office.session(sid)).model_note).toBeNull()
+  },
+  TIMEOUT,
+)
+
+test(
+  "a reply goes on over ten restarts in a row, after a crash too",
+  async () => {
+    const office = await openOffice()
+    const workspace = folder(path.join(office.root, "project"))
+    const fake = office.llm
+    const sid = await firstTurn(office, workspace)
+    fake.script({ content: "Lost.", hold: true })
+    await office.prompt(sid, "mid-turn")
+    await fake.waitForRequests(2, 40_000)
+    fake.script({ content: "Lost.", hold: true })
+    await crash(office, sid, workspace)
+    for (let n = 3; n < 13; n++) {
+      await fake.waitForRequests(n, 40_000)
+      fake.script(n < 12 ? { content: "Lost.", hold: true } : { content: "Done." })
+      await office.opencorp(["restart"], { cwd: workspace })
+    }
+    await office.settled(sid, ["One.", "Done."])
+    const session = await office.session(sid)
+    expect([session.run_ids.length, session.model_note, fake.requests().length]).toEqual([1, null, 13])
   },
   TIMEOUT,
 )

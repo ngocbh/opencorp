@@ -6,7 +6,7 @@ import path from "node:path"
 import { stamp } from "@opencorp/protocol"
 import { z } from "zod"
 import { DeliveryBy, Seed } from "../../runtime/worker/job.ts"
-import { replaceFile } from "../../util/private_files.ts"
+import { replaceFile, syncFolder } from "../../util/private_files.ts"
 
 /**
  * A move of an unread message between a chat's inbox and its queue: its run, the send's seq there, the inbox it was in
@@ -113,6 +113,17 @@ const HeldSeed = z.object({
 })
 export type HeldSeed = z.output<typeof HeldSeed>
 
+/** How many times in a row (`count`) the office went down with run `run_id` cut off at exactly `steps`, its nodes in
+ *  flight, and `done` of its calls and nodes finished; with no step, at a fresh run still to read anything of what it
+ *  carries from `run_id`. */
+const Crashes = z.strictObject({
+  run_id: z.string().min(1),
+  steps: z.array(z.string()),
+  done: z.int().nonnegative(),
+  count: z.int().positive(),
+})
+export type Crashes = z.output<typeof Crashes>
+
 /** What waits for a chat's run: the messages no run has (`sends`), in the order they were sent, which a fresh run held
  *  at the cost cap waits with, or which a fresh run still lacked as its worker died, and `seed`, the fresh run
  *  `run_id`, held there or not (`hold`), that is still to get what it carries from run `from`, by its seed's `cut`,
@@ -123,7 +134,7 @@ export type HeldSeed = z.output<typeof HeldSeed>
  *  waited as never sent. `raised` says the cap was raised and what the raise starts hasn't run yet, so an office start
  *  goes on with it. `deleted` names, by their keys, those the cap's cut took back that their senders then took off
  *  `sends`: the run's log still says the cut has them. `uncancelled` names the replaced runs whose cancel failed, for
- *  the next office start to cancel. */
+ *  the next office start to cancel. `crashes`, which an SOP thread has too, counts those that cut its run off. */
 const Held = z.strictObject({
   sends: z.array(HeldSend),
   seed: HeldSeed.nullable(),
@@ -132,6 +143,7 @@ const Held = z.strictObject({
   raised: z.boolean().default(false),
   deleted: z.array(z.string().min(1)).default([]),
   uncancelled: z.array(z.string().min(1)).default([]),
+  crashes: Crashes.nullable().default(null),
 })
 export type Held = z.output<typeof Held>
 export type HeldSend = z.output<typeof HeldSend>
@@ -141,7 +153,7 @@ const HELD = "held.json"
 
 /** A record of nothing that waits. */
 export function nothingHeld(): Held {
-  return { sends: [], seed: null, left: [], ended: false, raised: false, deleted: [], uncancelled: [] }
+  return { sends: [], seed: null, left: [], ended: false, raised: false, deleted: [], uncancelled: [], crashes: null }
 }
 
 /** A session's `Held` file holds something else. */
@@ -198,13 +210,16 @@ export function setHeldAside(folder: string): string {
 /** Records in session folder `folder` what waits for a held fresh run; with nothing, removes the record. The actor is
  *  its only writer. */
 export function writeHeld(folder: string, held: Held): void {
-  const { seed, ended, raised, ...lists } = held
-  if (Object.values(lists).every((list) => list.length === 0) && seed === null && !ended && !raised) {
+  const { seed, ended, raised, crashes, ...lists } = held
+  const none = Object.values(lists).every((list) => list.length === 0)
+  if (none && seed === null && !ended && !raised && crashes === null) {
     fs.rmSync(path.join(folder, HELD), { force: true })
     return
   }
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
   replaceFile(folder, HELD, JSON.stringify(held))
+  // What it counts may take the machine down at once.
+  if (crashes !== null) syncFolder(folder)
 }
 
 /** The file in a session's folder that says Esc holds its background notes, and names an Esc its run may not know. */

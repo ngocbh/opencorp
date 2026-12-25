@@ -2042,9 +2042,11 @@ export class ChatHarness implements SessionHarness {
    * oldest first, and the slots then go to the runs their logs show in flight or cut off by a crash (they fit, since no
    * more ran), then to the other runs that go on, a clean stop's among them, then to queued starts (`SopSlots`). Once
    * every session is restored, a question addressed to a session that isn't live goes to its asking thread's person,
-   * and the ends and questions still owed to starters go out.
+   * and the ends and questions still owed to starters go out. With `crashed`, the office before this one didn't stop in
+   * order, which counts against what it went down with (`MAX_CRASHES`): against no thread when it cut a chat's reply
+   * off, as the chats, restored first, rest first.
    */
-  async restore(): Promise<void> {
+  async restore({ crashed = false }: { crashed?: boolean } = {}): Promise<void> {
     this.#slots.pause()
     this.#restoring = true
     try {
@@ -2053,13 +2055,15 @@ export class ChatHarness implements SessionHarness {
       await this.offboard()
       await this.#askOrphans()
       this.#settleFinished()
+      let chatCut = false
       for (const session of restoreOrder(this.store.listSessions({ status: [...LIVE] }))) {
         if (this.#closed) return
         if (session.harness !== "yian") continue
         // Ended since it was listed: an ask thread whose question an earlier restore closed.
         if (!LIVE.includes(this.store.getSession(session.id)?.status ?? "ended")) continue
         try {
-          await this.#actor(session.id, { restoring: true }).restore()
+          const counts = crashed && !(chatCut && takesSlot(session.kind))
+          if (await this.#actor(session.id, { restoring: true }).restore({ crashed: counts })) chatCut = true
         } catch (error) {
           this.log(`session ${session.id} can't be restored (${errorName(error)})`)
         }

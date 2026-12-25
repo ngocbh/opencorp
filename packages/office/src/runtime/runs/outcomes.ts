@@ -16,6 +16,8 @@ export const WORKER_STOPPED = "worker stopped"
 export const COULDNT_START = "couldn't start"
 export const COULDNT_RESUME = "couldn't resume"
 export const OFFICE_STOPPED = "the office stopped"
+/** A run the office went down with too often in a row at the same step, so it isn't resumed. */
+export const OFFICE_CRASHED = "the office kept going down at the same step"
 export const WORKER_REPLACED = "its worker stopped; a fresh run replaced it"
 /** A chat's run whose connection holds another kind of login now, which yian won't move it to. */
 export const REBIND_REFUSED = "its connection is another login now, which it can't move to; a fresh run replaced it"
