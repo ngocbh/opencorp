@@ -11,7 +11,7 @@ $O say "$E" "What was the first thing I asked you in this chat?"
 $O shot "$E" basics after; $O sessions 1; git -C ~/.opencorp-dev/work status --porcelain
 ```
 
-1. The answer names Minh and Olivia: the office, the model and the employee's identity work.
+1. The answer names the employee and the owner as the company has them (Minh and Olivia with `--test-company`): the office, the model and the employee's identity work.
 2. It names line 7 and `>=`, and the screen shows a read: the file tools work.
 3. It holds `42-` and the number: the terminal works. An approval card in its place is fine: `$O approve "$E"`.
 4. It quotes the first message: the chat keeps its history.
