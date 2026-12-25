@@ -662,6 +662,20 @@ test("an SOP or routine that drives only harnesses its person doesn't use is a l
     .toEqual([])
 })
 
+test("an SOP or routine that works on GitHub is a lint warning for a person who isn't granted it", async () => {
+  const found = await withCode(driving(sopFlow("[github]", { steered: false }), ["yian"]), "person.github_not_granted")
+  expect(found.map((issue) => [issue.path, issue.severity, issue.message])).toEqual(
+    Array(2).fill([
+      "people/minh/person.yaml",
+      "warning",
+      "../../shared/flows/drive.yaml works on GitHub, but @minh isn't granted github, so its agents get no github tool;"
+        + " add github to tools",
+    ]),
+  )
+  expect(await withCode(driving(sopFlow("[github]", { steered: false }), ["yian", "github"]), "person.github_not_granted"))
+    .toEqual([])
+})
+
 test("an SOP that drives either harness is a lint warning only for a person who uses neither", async () => {
   const sop = fs.readFileSync(new URL("../../src/company/template/shared/flows/drive_harness.yaml", import.meta.url), "utf8")
   const [issue] = await withCode(driving(sop, ["yian"]), "person.harness_not_used")
