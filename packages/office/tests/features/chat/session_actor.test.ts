@@ -4,6 +4,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
 import { stringify } from "yaml"
+import { loadFlow, runFlow } from "@ngocbh/yian"
 import { ApiKeyCredentials, ConnectionStore, OAuthCredentials } from "@ngocbh/yian/llm_clients"
 import { inspectRun, iterRunRecords, type Message as RunMessage, type RunLogEntry } from "@ngocbh/yian/run"
 import { type Scheduler, SLEEP_CHUNK_MS } from "@ngocbh/yian/platform"
@@ -40,7 +41,8 @@ import { LLM_CONFIG } from "../../../src/testing/fake_llm.ts"
 import { type Delivery, MESSAGE_MOVED, STOP_REASON } from "../../../src/runtime/worker/job.ts"
 import { type Worker, WorkerExists } from "../../../src/runtime/worker/spawn.ts"
 import type { Frame } from "../../../src/runtime/worker/channel.ts"
-import type { OfficeTool, WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
+import { shownMessage } from "../../../src/runtime/worker/main.ts"
+import { errorName, type OfficeTool, type WorkerHandlers } from "../../../src/runtime/worker/rpc.ts"
 import { CEO } from "../../server/helpers.ts"
 import { person, TASK_SOP } from "../../company/helpers.ts"
 import {
@@ -51,7 +53,7 @@ import {
   writeMoves,
   writeTakenBack,
 } from "../../../src/features/chat/moves.ts"
-import { advanceJob, run as runJob } from "../../runtime/worker/helpers.ts"
+import { advanceJob, agentFlow, run as runJob } from "../../runtime/worker/helpers.ts"
 import { fold } from "../codex/helpers.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import {
@@ -3322,6 +3324,29 @@ test("a fresh run whose log cant be made fails once, logging its errno and folde
     `session ${sid}: its run ended (error: Error, EACCES from mkdir); its log ${log} was never made`,
   )
   expect(o.logs.filter((line) => line.includes("/secret"))).toEqual([])
+})
+
+test("a run yian won't start on a flow loaded under other settings fails its chat, which says which setting differs", async () => {
+  const flow = await loadFlow(agentFlow("echo"), { env: () => undefined })
+  const env = (name: string) => (name === "YIAN_AGENT_RETRIES" ? "5" : undefined)
+  const log = path.join(tempDir(), "r1", "log.jsonl")
+  const options = { log, env, llmConfig: LLM_CONFIG, connections: false as const }
+  const refusal: unknown = await runFlow(flow, { message: "hi" }, options).catch((error: unknown) => error)
+  const o = await chatOffice(await fakeLlm())
+  const workers = scriptedWorker(o)
+  const sid = await newSession(o)
+  const actor = makeActor(o, sid)
+  await actor.start()
+  // What its worker sends of it, having made no log.
+  const message = `${errorName(refusal)}: ${shownMessage(refusal, null)}`
+  loseLogThenFail(o, workers[0]!, actor.runId!, { type: "error", message, traceback: "" })
+  await waitFor(() => status(o, sid) === "failed", { what: "the failure" })
+  const [said, ...more] = errors(o, sid)
+  expect(more).toEqual([])
+  expect(said).toStartWith("The session failed (DefaultsMismatchError: this flow was loaded under other YIAN_* values")
+  expect(said).toContain("YIAN_AGENT_RETRIES was 2 and is 5 here")
+  expect(said).toEndWith("). Start a new chat.")
+  expect(o.office.store.getRun(actor.runId!)?.endReason).toBe(COULDNT_START)
 })
 
 test("the errno fields of an error frame reach the log only when they read as one", async () => {

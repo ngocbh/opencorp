@@ -47,8 +47,8 @@ function cutAfter(log: string, match: (line: string) => boolean): void {
 }
 
 /** The START inputs of the run `job` started, read from its log. */
-async function startInputs(job: Job, fake: FakeLLM): Promise<Record<string, unknown>> {
-  const { records } = await foldRunLog(job.log, { env: (name) => fake.env()[name], codeRoot: job.pin })
+async function startInputs(job: Job): Promise<Record<string, unknown>> {
+  const { records } = await foldRunLog(job.log, { codeRoot: job.pin })
   const start = records.find(
     ({ entry, value }) =>
       value !== null && entry.envelope.record instanceof PoolCommitRecord && entry.envelope.record.key === "__start__",
@@ -56,9 +56,9 @@ async function startInputs(job: Job, fake: FakeLLM): Promise<Record<string, unkn
   return start!.value!.toObject() as Record<string, unknown>
 }
 
-/** The seed naming the run `job` started, with the fake's env. */
-function seedOf(job: Job, fake: FakeLLM, cancel = true, hold = false, cut: Seed["cut"] = "keep") {
-  return { log: job.log, env: fake.env(), cancel, hold, cut }
+/** The seed naming the run `job` started. */
+function seedOf(job: Job, cancel = true, hold = false, cut: Seed["cut"] = "keep") {
+  return { log: job.log, cancel, hold, cut }
 }
 
 /** Cuts the log of `job`'s run as the reply of its turn `n` starts, as its worker's death leaves it. */
@@ -117,7 +117,7 @@ test("the seeded summary reaches the fresh runs reply, once, before the turns se
   // An empty summary input, so only the seed can bring SUMMARY-7 back.
   const r2 = nextRun(r1, {
     inputs: { ...r1.inputs, summary: "" },
-    seed: seedOf(r1, fake),
+    seed: seedOf(r1),
     deliver: [send("n1", "next")],
   })
   expect((await run(r2, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
@@ -139,7 +139,7 @@ test("an orphan turn end is skipped", async () => {
   expect(second.outcome?.waits).toMatchObject([{ node: "chat#2/heard" }])
   // A crash right after the second turn's end commit leaves it with no success naming it.
   cutAfter(r1.log, (line) => line.includes('"pool_commit"') && line.includes('"chat#1/__end__"'))
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake, false), deliver: [send("n1", "next")] })
+  const r2 = nextRun(r1, { seed: seedOf(r1, false), deliver: [send("n1", "next")] })
   expect((await run(r2, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
   // The turn never ended: its message is kept, its reply isn't.
   expect(userTexts(fake, 2)).toEqual(["one", "two", "next"])
@@ -154,7 +154,7 @@ test("a run that finished no turn passes on its own history input", async () => 
   // An empty history input, so only the seed can bring the old words back.
   const r2 = nextRun(r1, {
     inputs: { ...r1.inputs, history: [] },
-    seed: seedOf(r1, fake),
+    seed: seedOf(r1),
     deliver: [send("n1", "next")],
   })
   expect((await run(r2, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
@@ -171,9 +171,9 @@ test("a trailing empty turn is dropped", async () => {
   const close = advanceJob(r1, { deliver: closes })
   const closed = await run(close, new TemplateOffice(), { env: fake.env() })
   expect(closed.outcome?.status).toBe("succeeded")
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  const r2 = nextRun(r1, { seed: seedOf(r1) })
   expect((await run(r2, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
-  expect((await startInputs(r2, fake)).history).toHaveLength(1)
+  expect((await startInputs(r2)).history).toHaveLength(1)
 })
 
 test("a history that is not a conversation seeds nothing", async () => {
@@ -185,11 +185,11 @@ test("a history that is not a conversation seeds nothing", async () => {
   const first = new TemplateOffice()
   const r1 = templateJob("chat", first, { history: [[unanswered]] })
   expect((await run(r1, first, { env: fake.env() })).outcome?.waits).toMatchObject([{ node: "chat#0/heard" }])
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  const r2 = nextRun(r1, { seed: seedOf(r1) })
   const rec = await run(r2, new TemplateOffice(), { env: fake.env() })
   expect(rec.outcome?.status).toBe("waiting")
   expect(notSeeded(rec)).toEqual([{ error_type: "ConversationError" }])
-  const inputs = await startInputs(r2, fake)
+  const inputs = await startInputs(r2)
   expect([inputs.history, inputs.summary]).toEqual([[], ""])
   expect(fake.requests()).toEqual([])
 })
@@ -205,12 +205,12 @@ test("a replaced run whose code file is gone seeds an empty history", async () =
   const r2 = templateJob("chat", office, {}, {
     base: where,
     run_id: "r2",
-    seed: seedOf(r1, fake, false),
+    seed: seedOf(r1, false),
     deliver: [send("n1", "next")],
   })
   const rec = await run(r2, office, { env: fake.env() })
   expect(notSeeded(rec)).toEqual([{ error_type: "LoadError" }])
-  expect((await startInputs(r2, fake)).history).toEqual([])
+  expect((await startInputs(r2)).history).toEqual([])
   expect(rec.outcome?.waits).toMatchObject([{ node: "chat#1/heard" }])
   expect(userTexts(fake, 0)).toEqual(["next"])
 })
@@ -224,11 +224,11 @@ test("a code root refusal does not seed the history", async () => {
   const b = writeFiles(path.join(tempDir(), "pin"), CHAT_FILES)
   const lines = captureStderr()
   const office = new TemplateOffice()
-  const r2 = templateJob("chat", office, {}, { base: { pin: b, runs: a.runs }, run_id: "r2", seed: seedOf(r1, fake) })
+  const r2 = templateJob("chat", office, {}, { base: { pin: b, runs: a.runs }, run_id: "r2", seed: seedOf(r1) })
   const rec = await run(r2, office, { env: fake.env() })
   expect(rec.outcome?.status).toBe("waiting")
   expect(notSeeded(rec)).toEqual([{ error_type: "RangeError" }])
-  expect((await startInputs(r2, fake)).history).toEqual([])
+  expect((await startInputs(r2)).history).toEqual([])
   // r1 recorded A as its code root, so the cancel, held to B, is refused too.
   expect(inspectRun(r1.log).status).toBe("waiting")
   expect(lines.filter((line) => line.includes("the replaced run was not cancelled"))).toEqual([
@@ -243,13 +243,16 @@ test("a failed fold still moves the unread messages", async () => {
   const r1 = await waitingChat(fake)
   const unread = advanceJob(r1, { advance: false, deliver: [send("m1", "m1")] })
   expect(waitingAt(await run(unread, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
-  // A yian default r1 didn't run under makes the fold refuse its log, so the unread send is read from the raw records.
-  const seed = { log: r1.log, env: { ...fake.env(), YIAN_MAX_EVENT_BYTES: "12345" }, cancel: false, hold: false, cut: "keep" } as const
-  const r2 = nextRun(r1, { seed })
+  // A recorded setting this yian doesn't know makes the fold refuse the log, so the unread send is read from the raw
+  // records.
+  const raw = fs.readFileSync(r1.log, "utf8")
+  expect(raw).toContain('"defaults":{}')
+  fs.writeFileSync(r1.log, raw.replace('"defaults":{}', '"defaults":{"no_such_setting":1}'))
+  const r2 = nextRun(r1, { seed: seedOf(r1, false) })
   const rec = await run(r2, new TemplateOffice(), { env: fake.env() })
   expect(rec.outcome?.status).toBe("waiting")
   expect(notSeeded(rec)).toEqual([{ error_type: "DefaultsMismatchError" }])
-  expect((await startInputs(r2, fake)).history).toEqual([])
+  expect((await startInputs(r2)).history).toEqual([])
   const texts = userTexts(fake, 0)
   expect(texts.at(-1)).toBe("m1")
   expect(texts.filter((text) => text === "m1")).toHaveLength(1)
@@ -262,7 +265,7 @@ test("a held seed gives the fresh run what the old one never read only at rest, 
   await run(advanceJob(r1, { advance: false, deliver: [send("m1", "m1"), send("m2", "m2")] }), new TemplateOffice(), {
     env: fake.env(),
   })
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake, true, true) })
+  const r2 = nextRun(r1, { seed: seedOf(r1, true, true) })
   const rec = new TemplateOffice()
   const { outcome } = await run(r2, rec, { env: fake.env() })
   expect(fake.requests()).toHaveLength(0)
@@ -293,7 +296,7 @@ test.each([
   const { event, deliverReply } = rec
   rec.event = (worker, frame) => void (heard.push(frame.name), event.call(rec, worker, frame))
   rec.deliverReply = (worker, frame) => void (heard.push("reply"), deliverReply.call(rec, worker, frame))
-  await run(nextRun(r1, { seed: seedOf(r1, fake, true, hold), deliver: own }), rec, { env: fake.env() })
+  await run(nextRun(r1, { seed: seedOf(r1, true, hold), deliver: own }), rec, { env: fake.env() })
   const order = heard.filter((name) => name === SEED_GIVEN || name === "reply")
   expect(order).toEqual<unknown[]>([SEED_GIVEN, ...own.map(() => "reply")])
   const said = rec.frames.map((frame) => frame.name).filter((name) => ["RunStarted", MESSAGE_MOVED, SEED_GIVEN].includes(name as string))
@@ -320,7 +323,7 @@ test.each([
   rec.event = (worker, frame) => void (heard.push(frame.name), event.call(rec, worker, frame))
   rec.deliverReply = (worker, frame) => void (heard.push(frame.id), deliverReply.call(rec, worker, frame))
   const r2 = nextRun(r1, {
-    seed: seedOf(r1, fake),
+    seed: seedOf(r1),
     deliver: [send("m2", "m2"), { id: "esc", op: "interrupt", inbox: "messages", until: "turn" }],
   })
   await run(r2, rec, { env: fake.env() })
@@ -368,7 +371,7 @@ test("unread sends of a failed run reach the fresh run once in order", async () 
   expect(await worker.wait()).not.toBeNull()
   expect(office.outcome?.status).toBe("failed")
   const second = new TemplateOffice()
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake), deliver: [send("n1", "next")] })
+  const r2 = nextRun(r1, { seed: seedOf(r1), deliver: [send("n1", "next")] })
   expect((await run(r2, second, { env: fake.env() })).outcome?.status).toBe("waiting")
   // The moved messages go ahead of the job's own delivery.
   const texts = userTexts(fake, 1)
@@ -399,7 +402,7 @@ test("unread sends of a refused advance reach the fresh run once in order", asyn
     ["b", "number"],
   ])
   expect(rec.outcome).toEqual({ type: "result", status: "not_resumed", run_id: "r1", error_type: "RangeError" })
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  const r2 = nextRun(r1, { seed: seedOf(r1) })
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
   const texts = userTexts(fake, 0)
   expect(texts.slice(-2)).toEqual(["a", "b"])
@@ -414,7 +417,7 @@ test("a moved send keeps its key and author, so the same send to the fresh run a
   const unread = advanceJob(r1, { advance: false, deliver: [note] })
   expect(waitingAt(await run(unread, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
   // The office sends the note again, as a restart does, beside the moved one.
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake), deliver: [{ ...note, id: "n1" }] })
+  const r2 = nextRun(r1, { seed: seedOf(r1), deliver: [{ ...note, id: "n1" }] })
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
   const sent = fs
     .readFileSync(r2.log, "utf8")
@@ -434,7 +437,7 @@ test("a moved message keeps who sent it", async () => {
   const sent = { id: "m1", op: "send", inbox: "messages", event: message("hello", "minh"), by } as const
   const unread = advanceJob(r1, { advance: false, deliver: [sent] })
   expect(waitingAt(await run(unread, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  const r2 = nextRun(r1, { seed: seedOf(r1) })
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
   const moved = fs
     .readFileSync(r2.log, "utf8")
@@ -452,7 +455,7 @@ test("a send a withdraw took back is not moved", async () => {
   const taken = advanceJob(r1, { advance: false, deliver: [send("a", "taken back"), withdraw, send("b", "kept")] })
   const rec = await run(taken, new TemplateOffice(), { env: fake.env() })
   expect(rec.replies.find((reply) => reply.id === "w1")?.withdrawn).toHaveLength(1)
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  const r2 = nextRun(r1, { seed: seedOf(r1) })
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
   expect(userTexts(fake, 0)).toEqual(["kept"])
 })
@@ -486,7 +489,7 @@ test("a note a turn took without answering is moved with the unread sends, in th
   const last = advanceJob(r1, { advance: false, deliver: [send("m1", "go on"), quiet("three", "three was cancelled")] })
   expect(waitingAt(await run(last, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#2/heard"])
   expect(fake.requests()).toHaveLength(0)
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  const r2 = nextRun(r1, { seed: seedOf(r1) })
   const moved = new TemplateOffice()
   await run(r2, moved, { env: fake.env() })
   expect(sentTo(r2)).toEqual(["background:one:cancelled", "background:two:cancelled", "go on", "background:three:cancelled"])
@@ -498,7 +501,7 @@ test("a note a turn took without answering is moved with the unread sends, in th
   const r3 = nextRun(r2, {
     run_id: "r3",
     log: path.join(path.dirname(path.dirname(r2.log)), "r3", "log.jsonl"),
-    seed: seedOf(r2, fake),
+    seed: seedOf(r2),
     deliver: [send("m2", "and now?")],
   })
   await run(r3, new TemplateOffice(), { env: fake.env() })
@@ -516,21 +519,21 @@ test("what a failed reply's turn took is kept for the next reply, and starts non
   const failed = await run(advanceJob(r1, { deliver: [said] }), new TemplateOffice(), { env: fake.env() })
   expect(failed.outcome?.status).toBe("failed")
   // A reply that failed isn't tried again, whatever the seed asks.
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake, true, false, "answer") })
+  const r2 = nextRun(r1, { seed: seedOf(r1, true, false, "answer") })
   const rec = await run(r2, new TemplateOffice(), { env: fake.env() })
   expect(rec.outcome?.status).toBe("waiting")
   expect(fake.requests()).toHaveLength(1)
   expect(sentTo(r2)).toEqual(["background:one:cancelled"])
   // The message shows where r1 read it.
   expect(rec.frames.filter((frame) => frame.name === MESSAGE_MOVED)).toEqual([])
-  expect((await startInputs(r2, fake)).history).toEqual([[expect.objectContaining(message("go there", "minh"))]])
+  expect((await startInputs(r2)).history).toEqual([[expect.objectContaining(message("go there", "minh"))]])
   await run(advanceJob(r2, { seed: null, deliver: [send("m2", "go on")] }), new TemplateOffice(), { env: fake.env() })
   const asked = JSON.stringify(fake.requests()[1]!.messages)
   for (const text of ["one was cancelled", "go there", "go on"]) expect(asked.split(text)).toHaveLength(2)
   // Answered, it stays where it is.
-  const r3 = nextRun(r2, { run_id: "r3", log: path.join(path.dirname(path.dirname(r2.log)), "r3", "log.jsonl"), seed: seedOf(r2, fake) })
+  const r3 = nextRun(r2, { run_id: "r3", log: path.join(path.dirname(path.dirname(r2.log)), "r3", "log.jsonl"), seed: seedOf(r2) })
   await run(r3, new TemplateOffice(), { env: fake.env() })
-  const { history } = (await startInputs(r3, fake)) as { history: { role: string }[][] }
+  const { history } = (await startInputs(r3)) as { history: { role: string }[][] }
   expect(history.map((turn) => turn.map((m) => m.role))).toEqual([["user"], ["user", "user", "assistant"]])
 })
 
@@ -547,7 +550,7 @@ test("a loud note moves loud, and quiet while the chat's notes are held or once 
   const r1 = await waitingChat(fake)
   await run(advanceJob(r1, { advance: false, deliver: [ended("one", "one ended")] }), new TemplateOffice(), { env: fake.env() })
   const fresh = (id: string, from: Job, options: Partial<Job> = {}) =>
-    nextRun(from, { run_id: id, log: path.join(path.dirname(path.dirname(from.log)), id, "log.jsonl"), seed: seedOf(from, fake, false), ...options })
+    nextRun(from, { run_id: id, log: path.join(path.dirname(path.dirname(from.log)), id, "log.jsonl"), seed: seedOf(from, false), ...options })
   // Unread, it starts a turn of the fresh run, which fails; the run after that starts none.
   const r2 = fresh("r2", r1)
   expect((await run(r2, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("failed")
@@ -583,7 +586,7 @@ test.each([
   const closes = ["messages", "queued"].map((inbox) => ({ id: `close-${inbox}`, op: "close", inbox }) as const)
   const last = advanceJob(r1, { deliver: [...(loud ? [ended("one", "one ended")] : []), closed, ...closes] })
   expect((await run(last, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("succeeded")
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake, false) })
+  const r2 = nextRun(r1, { seed: seedOf(r1, false) })
   expect((await run(r2, new TemplateOffice(), { env: fake.env() })).outcome?.status).toBe("waiting")
   expect(sentTo(r2)).toEqual(loud ? [] : ["background:two:closed"])
   await run(advanceJob(r2, { seed: null, deliver: [send("m1", "go on")] }), new TemplateOffice(), { env: fake.env() })
@@ -637,7 +640,7 @@ test("an unread queued send is moved into the fresh run's queue, keeping who sen
   const later = { id: "q1", op: "send", inbox: "queued", event: message("later"), by } as const
   const unread = advanceJob(r1, { advance: false, deliver: [send("m1", "now"), later] })
   expect(waitingAt(await run(unread, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  const r2 = nextRun(r1, { seed: seedOf(r1) })
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
   const moved = fs
     .readFileSync(r2.log, "utf8")
@@ -657,7 +660,7 @@ test("a person's /model action no turn read is not moved: the fresh run starts o
   const chose = { id: "m1", op: "send", inbox: "queued", event: { role: "user", author: "minh", parts: [action] } } as const
   const unread = advanceJob(r1, { advance: false, deliver: [chose, send("s1", "now")] })
   expect(waitingAt(await run(unread, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  const r2 = nextRun(r1, { seed: seedOf(r1) })
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
   const moved = fs
     .readFileSync(r2.log, "utf8")
@@ -703,7 +706,7 @@ test("a send a named withdraw took back is not moved, and one its turn read can'
     { type: "deliver_reply", id: "w4", seq: null, withdrawn: [], already_read: [c], already_withdrawn: [] },
   ])
   expect(userTexts(fake, 0)).toEqual(["read"])
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  const r2 = nextRun(r1, { seed: seedOf(r1) })
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
   expect(fake.requests().length).toBe(1)
 })
@@ -727,11 +730,11 @@ test("a send a failed reply read as a steer is kept in the history with what its
   const q1 = failed.replies.find((reply) => reply.id === "q1")!.seq
   expect(steerSteps(r1)).toEqual([{ kind: "steer", inbox: "messages", from: [q1] }])
   expect(fake.requests().length).toBe(2)
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  const r2 = nextRun(r1, { seed: seedOf(r1) })
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
   expect(fake.requests().length).toBe(2)
   expect(sentTo(r2)).toEqual([])
-  expect((await startInputs(r2, fake)).history).toEqual([
+  expect((await startInputs(r2)).history).toEqual([
     [expect.objectContaining(message("go")), expect.objectContaining(message("q1"))],
   ])
 })
@@ -743,11 +746,11 @@ test("the messages of a reply cut off with a run that can't go on are answered b
     nextRun(from, {
       run_id: id,
       log: path.join(path.dirname(path.dirname(from.log)), id, "log.jsonl"),
-      seed: seedOf(from, fake, true, false, "answer"),
+      seed: seedOf(from, true, false, "answer"),
       deliver,
     })
   const history = async (job: Job) =>
-    ((await startInputs(job, fake)).history as { parts: { text: string }[] }[][]).map((turn) => turn.map((m) => m.parts[0]!.text))
+    ((await startInputs(job)).history as { parts: { text: string }[] }[][]).map((turn) => turn.map((m) => m.parts[0]!.text))
   const r1 = await waitingChat(fake)
   await run(advanceJob(r1, { deliver: [send("s1", "one")] }), new TemplateOffice(), { env: fake.env() })
   const by = { kind: "user", name: "minh" } as const
@@ -861,12 +864,12 @@ test.each([
 /** The run after `from`, under the id `id`, seeded from it. */
 function runAfter(from: Job, id: string, fake: FakeLLM, cut: Seed["cut"] = "keep"): Job {
   const log = path.join(path.dirname(path.dirname(from.log)), id, "log.jsonl")
-  return nextRun(from, { run_id: id, log, seed: seedOf(from, fake, true, false, cut) })
+  return nextRun(from, { run_id: id, log, seed: seedOf(from, true, false, cut) })
 }
 
 /** The texts of each turn of the history the run `job` started with. */
 async function startHistory(job: Job, fake: FakeLLM): Promise<string[][]> {
-  const { history } = (await startInputs(job, fake)) as { history: { parts: { text: string }[] }[][] }
+  const { history } = (await startInputs(job)) as { history: { parts: { text: string }[] }[][] }
   return history.map((turn) => turn.map((m) => m.parts[0]!.text))
 }
 
@@ -945,19 +948,19 @@ test("an orphan take leaves its messages unread", async () => {
     const { key, events } = record.payload
     return record.kind === "pool_commit" && key === "chat#0/heard" && Array.isArray(events)
   })
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake, false) })
+  const r2 = nextRun(r1, { seed: seedOf(r1, false) })
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
   const texts = userTexts(fake, 1)
   expect(texts.at(-1)).toBe("x")
   expect(texts.filter((text) => text === "x")).toHaveLength(1)
-  expect((await startInputs(r2, fake)).history).toEqual([])
+  expect((await startInputs(r2)).history).toEqual([])
 })
 
 test("the replaced run is cancelled", async () => {
   const fake = await fakeLlm()
   for (const cancel of [true, false]) {
     const r1 = await waitingChat(fake)
-    const r2 = nextRun(r1, { seed: seedOf(r1, fake, cancel) })
+    const r2 = nextRun(r1, { seed: seedOf(r1, cancel) })
     expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#0/heard"])
     expect(inspectRun(r1.log).status).toBe(cancel ? "cancelled" : "waiting")
   }
@@ -978,7 +981,7 @@ test("a refused cancel leaves the fresh run unharmed", async () => {
   const r2 = templateJob("chat", office, {}, {
     base: { pin: codedPin().pin, runs: where.runs },
     run_id: "r2",
-    seed: seedOf(r1, fake),
+    seed: seedOf(r1),
     deliver: [send("n1", "hello")],
   })
   expect(waitingAt(await run(r2, office, { env: fake.env() }))).toEqual(["chat#1/heard"])
@@ -999,7 +1002,7 @@ test("moved messages that cannot be delivered are dropped quietly", async () => 
   const lines = captureStderr()
   const rec = new TemplateOffice()
   // An input the flow doesn't declare makes runFlow throw before RunStarted.
-  const r2 = nextRun(r1, { inputs: { ...r1.inputs, nope: 1 }, seed: seedOf(r1, fake, false) })
+  const r2 = nextRun(r1, { inputs: { ...r1.inputs, nope: 1 }, seed: seedOf(r1, false) })
   await run(r2, rec, { env: fake.env() })
   expect(rec.outcome?.type).toBe("error")
   expect(rec.replies.filter((reply) => reply.id === "moved-0")).toEqual([])
@@ -1080,7 +1083,7 @@ test("a fresh run reads the replaced run's images: those of its history and of i
   expect((await run(r1, first, { env: fake.env() })).outcome?.status).toBe("waiting")
   const unread = advanceJob(r1, { advance: false, deliver: [withImage("s2", "two", "image/gif", GIF)] })
   expect(waitingAt(await run(unread, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake) })
+  const r2 = nextRun(r1, { seed: seedOf(r1) })
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
   expect(imageUrls(fake, 1)).toEqual([`data:image/png;base64,${PNG}`, `data:image/gif;base64,${GIF}`])
 })
@@ -1095,7 +1098,7 @@ test("a fresh run whose history holds an image whose file is gone starts, and it
   const media = path.join(path.dirname(r1.log), "media")
   for (const name of fs.readdirSync(media)) fs.rmSync(path.join(media, name))
   const lines = captureStderr()
-  const r2 = nextRun(r1, { seed: seedOf(r1, fake), deliver: [send("s2", "two")] })
+  const r2 = nextRun(r1, { seed: seedOf(r1), deliver: [send("s2", "two")] })
   expect(waitingAt(await run(r2, new TemplateOffice(), { env: fake.env() }))).toEqual(["chat#1/heard"])
   expect(imageUrls(fake, 1)).toEqual([])
   expect(JSON.stringify(fake.requests()[1]!.messages)).toContain("[image unavailable: its file is gone]")

@@ -307,7 +307,7 @@ function applier(log: string, media: RunMedia, env: Env, codeRoot: string): (del
           return { seq: cut.seq, closed: cut.calls.map((call) => call.callId), ...over }
         }
         case "cancel":
-          return { seq: null, closed: (await cancel(log, options)).map((call) => call.callId) }
+          return { seq: null, closed: (await cancel(log, { codeRoot })).map((call) => call.callId) }
         case "cancel_background": {
           const named = delivery.handles === undefined ? {} : { handles: delivery.handles }
           const cut = await cancelBackground(log, delivery.inbox, { ...options, ...named, by: delivery.by ?? null })
@@ -947,9 +947,11 @@ async function runJob(
   }: { env: WorkerEnv; signal: AbortSignal; notes: NoteHolder; signers: () => readonly string[] },
 ): Promise<Frame> {
   const read = reader(env)
-  const flow = job.kind === "chat" ? await loadConfined(job.pin, path.join(job.pin, job.flow)) : null
+  // Under the values it runs with: yian refuses to start a run on a flow loaded under others.
+  const load = () => loadConfined(job.pin, path.join(job.pin, job.flow), { env: read })
+  const flow = job.kind === "chat" ? await load() : null
   let loading: Promise<ComposedFlow> | null = flow === null ? null : Promise.resolve(flow)
-  const composed = () => (loading ??= loadConfined(job.pin, path.join(job.pin, job.flow)))
+  const composed = () => (loading ??= load())
   const runs = path.dirname(path.dirname(job.log))
   if (job.log !== path.join(runs, job.run_id, "log.jsonl")) {
     throw new RangeError("a job's log must be <runs>/<run_id>/log.jsonl")
@@ -1058,8 +1060,7 @@ async function runJob(
     /** Whether that has a message the fresh run answers by itself. */
     let answers = false
     if (job.seed !== null) {
-      const seedOptions = { env: reader(job.seed.env), codeRoot: job.pin }
-      const seeded = await readSeed(job.seed.log, seedOptions, { ...job.seed, quiet: job.hold_notes })
+      const seeded = await readSeed(job.seed.log, job.pin, { ...job.seed, quiet: job.hold_notes })
       if (seeded.error !== null) {
         process.stderr.write(`opencorp __worker: history not seeded (${seeded.error})\n`)
         await channel.send({ type: "event", name: "history_not_seeded", data: { error_type: seeded.error } })
@@ -1071,7 +1072,7 @@ async function runJob(
       await media.copy(seeded.unread.map((send) => send.message), job.seed.log)
       answers = seeded.unread.some(({ key }) => isKept(key))
       inputs = { ...job.inputs, summary: seeded.summary, history }
-      if (job.seed.cancel) cancelOld = () => cancelReplaced(job.seed!.log, seedOptions)
+      if (job.seed.cancel) cancelOld = () => cancelReplaced(job.seed!.log, job.pin)
       // Ahead of the job's own deliveries, which `serve` queued first. Each goes to the inbox it was sent to and keeps
       // its key: a shell's note stays signed by its shell, and a send under a key the fresh run already has appends
       // nothing.
@@ -1208,7 +1209,7 @@ async function runJob(
   }
   // Told here, so the office says what the fresh run does: only a worker reads a history back.
   const failed = result.status === "failed" && MAIN_CHAT.turnWorks([result.failure?.nodeId ?? ""])
-  const seeded = failed ? await readSeed(log, { env: read, codeRoot: job.pin }) : null
+  const seeded = failed ? await readSeed(log, job.pin) : null
   return {
     status: result.status,
     run_id: result.runId,

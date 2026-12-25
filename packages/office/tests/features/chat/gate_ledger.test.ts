@@ -3,7 +3,7 @@
  *  decided for a call is gone once its job ends or its call closes. `ChatApprovals` over a host these tests play. */
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import type { PendingCall } from "@ngocbh/yian/run"
-import type { GatedCall, ToolSource } from "@ngocbh/yian/tools"
+import type { GatedCall, GatedSource } from "@ngocbh/yian/tools"
 import { type ApprovalHost, ChatApprovals } from "../../../src/features/chat/approvals.ts"
 import { Answers } from "../../../src/runtime/questions/ask.ts"
 import { holdApproval, YES } from "../../../src/runtime/questions/approval.ts"
@@ -15,7 +15,7 @@ setDefaultTimeout(30_000)
 afterAll(noWorkersLeft)
 
 const RUN = "run-ledger"
-const TERMINAL: ToolSource = { kind: "host", group: "terminal", tool: "run" }
+const TERMINAL: GatedSource = { kind: "host", group: "terminal", tool: "run" }
 
 /** What the terminal would act on for `command` in a new shell: a plan the gate decides. */
 function planOf(command: string): CommandPlan {

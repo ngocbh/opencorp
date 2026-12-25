@@ -36,7 +36,7 @@ function verdict(command: string, answer: "run" | "ask", reason: string): Script
 /** Each tool call of every model call run `log` records, with its result, in order, as yian reads them back. */
 async function toolResults(log: string): Promise<AgentToolResult[]> {
   const found: AgentToolResult[] = []
-  for (const call of agentCalls(log)) found.push(...(await agentCall(log, call, { env: () => undefined })).toolResults)
+  for (const call of agentCalls(log)) found.push(...(await agentCall(log, call)).toolResults)
   return found
 }
 

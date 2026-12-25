@@ -748,6 +748,14 @@ test("a child flow symlinked out of the repo is outside the repo", async () => {
   expect(issue!.message).not.toContain(tmp)
 })
 
+test("a link to a flow file with a name yian keeps for itself is invalid", async () => {
+  const root = makeCompany({ "shared/flows/chat.yaml": parentFlow("echo"), "shared/flows/<flow>": CHILD })
+  fs.symlinkSync("<flow>", path.join(root, "shared/flows/echo.yaml"))
+  const [issue, ...rest] = await withCode(root, "person.flow_invalid")
+  expect(rest).toEqual([])
+  expect(issue!.message).toContain('"<flow>" is a name yian reserves; rename the file')
+})
+
 /** Checks the single `person.flow_invalid` finding for a main flow with `system` before its `uses:` names
  *  `system.paths`. */
 async function systemPathsIssue(system: string) {

@@ -526,7 +526,8 @@ test("a setup run sees only the office workers env and the providers", async () 
   ].join("\n")
   const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", "--config=/dev/null", "-e", code], {
     cwd: OFFICE,
-    env: { PATH: process.env.PATH, VLLM_BASE_URL: `${fake.baseUrl}/v1` },
+    // Under this limit of the shell's, yian would refuse any flow.
+    env: { PATH: process.env.PATH, VLLM_BASE_URL: `${fake.baseUrl}/v1`, YIAN_MAX_YAML_NODES: "1" },
     stdout: "pipe",
     stderr: "pipe",
   })

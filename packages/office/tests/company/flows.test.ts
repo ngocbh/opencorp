@@ -176,8 +176,9 @@ function padded(text: string, size: number): string {
   return out
 }
 
-/** Loads `file` under `root` in a child bun, with `env` added and every `fs.openSync` of a flow counted; the
- *  child is killed after 10 s, so a load that blocks can't hang the test. Returns its exit status and output. */
+/** Loads `file` under `root` in a child bun, every `fs.openSync` of a flow counted; the child is killed after 10 s, so
+ *  a load that blocks can't hang the test. `env` is added to the child's own environment. Returns its exit status and
+ *  output. */
 function loadInChild(root: string, file: string, env: Record<string, string> = {}) {
   const flows = path.resolve(import.meta.dir, "../../src/company/flows.ts")
   const script = `
@@ -342,7 +343,7 @@ test("a pinned version is checked against a child already loaded for another ali
   }
 })
 
-test("a child already loaded is held to the uses: depth limit where it is imported again", () => {
+test("a child already loaded is held to the uses: depth limit where it is imported again", async () => {
   // main -> s -> t -> u is 3 files deep; main -> d1 -> d2 -> t -> u is 4, past the limit of 3.
   const root = makeCompany({
     "shared/flows/main.yaml": usesFlow("main", ["s", "d1"]),
@@ -352,11 +353,39 @@ test("a child already loaded is held to the uses: depth limit where it is import
     "shared/flows/d1.yaml": usesFlow("d1", ["d2"]),
     "shared/flows/d2.yaml": usesFlow("d2", ["t"]),
   })
-  // yian reads its limits once per process, so the load runs in a child with its own.
-  const result = loadInChild(root, path.join(root, "shared/flows/main.yaml"), { YIAN_MAX_CALL_NESTING: "3" })
-  expect(result.status).toBe(0)
-  expect(result.error).toMatch(/past the call nesting limit of 3/)
-  expect(result.opens.filter((p) => p.endsWith("/t.yaml"))).toHaveLength(1)
+  const open = spyOn(fs, "openSync")
+  try {
+    const main = path.join(root, "shared/flows/main.yaml")
+    const env = (name: string) => (name === "YIAN_MAX_CALL_NESTING" ? "3" : undefined)
+    await expect(loadConfined(root, main, { env })).rejects.toThrow(/past the call nesting limit of 3/)
+    expect(opened(open, "/t.yaml")).toBe(1)
+  } finally {
+    open.mockRestore()
+  }
+})
+
+test("a flow loads under the YIAN_* values given, never under the process's own", async () => {
+  const root = makeCompany({
+    "shared/flows/a.yaml": usesFlow("a", ["b"]),
+    "shared/flows/b.yaml": usesFlow("b", ["c"]),
+    "shared/flows/c.yaml": leafFlow("c"),
+  })
+  const file = path.join(root, "shared/flows/a.yaml")
+  const env = (name: string) => (name === "YIAN_MAX_CALL_NESTING" ? "1" : undefined)
+  await expect(loadConfined(root, file, { env })).rejects.toThrow(/call nesting limit of 1/)
+  const result = loadInChild(root, file, { YIAN_MAX_CALL_NESTING: "1" })
+  expect([result.status, result.error]).toEqual([0, null])
+})
+
+test("a flow file whose real name yian keeps for itself is refused, whichever link leads to it", async () => {
+  for (const name of ["<flow>", "<fill>", "echo~2"]) {
+    const root = makeCompany({ "shared/flows/chat.yaml": parentFlow("echo"), [`shared/flows/${name}`]: CHILD })
+    fs.symlinkSync(name, path.join(root, "shared/flows/echo.yaml"))
+    for (const file of ["chat.yaml", "echo.yaml"]) {
+      await expect(loadConfined(root, path.join(root, "shared/flows", file)), `${name} by ${file}`)
+        .rejects.toThrow(/is a name yian reserves; rename the file/)
+    }
+  }
 })
 
 test("a flow the office can't open is the flow's fault when it would stay so, and the system's when it may pass", async () => {

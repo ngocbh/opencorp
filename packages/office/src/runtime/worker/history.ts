@@ -40,10 +40,6 @@ export interface Seeded {
   readonly error: string | null
 }
 
-/** How the replaced run's log is read: under `env`, that run's environment, with CODE references confined to
- *  `codeRoot`. */
-type SeedOptions = { env: (name: string) => string | undefined; codeRoot: string }
-
 /** The codes of the failures that say no message caused them: the messages of a reply that failed with one stay in the
  *  conversation. It lists what is safe, not what isn't, as a message kept that fails every reply would end the chat. */
 const HARMLESS_FAILURES: ReadonlySet<unknown> = new Set([
@@ -62,8 +58,9 @@ const MAX_TRIES = 3
 /**
  * The `summary` and `history` the run logged at `log` carried last: its last accepted turn end's, or, when it
  * finished no turn, its START inputs'; and what its agent hasn't read (`Seeded.unread`), so it is read before the run is
- * cancelled. With `quiet`, while the chat's background notes are held (Esc's hold), each of those moves as a quiet one,
- * which starts no turn: nothing may until a person speaks.
+ * cancelled. The log is read with CODE references confined to `codeRoot`. With `quiet`, while the chat's background
+ * notes are held (Esc's hold), each of those moves as a quiet one, which starts no turn: nothing may until a person
+ * speaks.
  *
  * The messages of a turn cut off with the run are kept as the history's last turn, so nothing answers them until a
  * person speaks: a reply that always fails would else be tried again and again, each time at a cost. With `cut`
@@ -78,7 +75,7 @@ const MAX_TRIES = 3
  */
 export async function readSeed(
   log: string,
-  options: SeedOptions,
+  codeRoot: string,
   { quiet = false, cut = "keep", without }: { quiet?: boolean } & Partial<Pick<Seed, "cut" | "without">> = {},
 ): Promise<Seeded> {
   let entries: RunLogEntry[] | null = null
@@ -86,7 +83,7 @@ export async function readSeed(
   let leftOut: Seeded["leftOut"] = null
   let results: Seeded["results"] = null
   try {
-    const { records } = await foldRunLog(log, options)
+    const { records } = await foldRunLog(log, { codeRoot })
     entries = records.map((record) => record.entry)
     seeded = { ...carried(records), error: null }
   } catch (error) {
@@ -161,13 +158,13 @@ function carried(records: FoldedRun["records"]): { summary: string; history: Mes
 }
 
 /**
- * Cancels the run at `log` when it hasn't finished, under `env` with CODE references confined to `codeRoot`. Never
- * rejects: a cancel that fails writes one stderr line with the refusal's reason or the error's type, the run is left as
- * it is, and it gives false.
+ * Cancels the run at `log` when it hasn't finished, with CODE references confined to `codeRoot`. Never rejects: a
+ * cancel that fails writes one stderr line with the refusal's reason or the error's type, the run is left as it is, and
+ * it gives false.
  */
-export async function cancelReplaced(log: string, { env, codeRoot }: SeedOptions): Promise<boolean> {
+export async function cancelReplaced(log: string, codeRoot: string): Promise<boolean> {
   try {
-    if (needsCancel(inspectRun(log).status)) await cancel(log, { env, codeRoot })
+    if (needsCancel(inspectRun(log).status)) await cancel(log, { codeRoot })
     return true
   } catch (error) {
     const why = error instanceof DeliveryRefused ? error.reason : errorName(error)

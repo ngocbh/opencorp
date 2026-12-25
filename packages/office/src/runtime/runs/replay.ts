@@ -25,9 +25,6 @@ export class LogGrew extends Error {
   override name = "LogGrew"
 }
 
-/** The run's environment: the office runs flows with no `YIAN_*` values. */
-const env = () => undefined
-
 /** Throws LogGrew when the log is now over `maxBytes`: a replay holds it all in memory. */
 function checkSize(log: string, maxBytes: number): void {
   if (fs.statSync(log).size > maxBytes) throw new LogGrew("the log grew past the limit")
@@ -42,8 +39,8 @@ export async function replay(job: ReplayJob): Promise<Replayed> {
       return readView(job)
     case "call":
       checkSize(job.log, job.maxBytes)
-      return readCall(job.log, job.node, job.n, { env, codeRoot: job.codeRoot })
+      return readCall(job.log, job.node, job.n, job.codeRoot)
     case "record":
-      return rebuiltEvent(job.log, job.seq, { env, codeRoot: job.codeRoot }, job.maxBytes)
+      return rebuiltEvent(job.log, job.seq, job.codeRoot, job.maxBytes)
   }
 }

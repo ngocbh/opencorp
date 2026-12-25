@@ -52,12 +52,17 @@ function shout(description: string): JobInput["groups"] {
   }
 }
 
-/** Starts `job` in an in-process worker with `handlers`, holds its model call and stops it; the run is then
- *  stopped. */
-async function stoppedRun(fake: FakeLLM, job: Job, handlers: WorkerHandlers<TestWorker> = new Recorder()) {
+/** Starts `job` in an in-process worker with `handlers` and `env` (the fake's unless given), holds its model call and
+ *  stops it; the run is then stopped. */
+async function stoppedRun(
+  fake: FakeLLM,
+  job: Job,
+  handlers: WorkerHandlers<TestWorker> = new Recorder(),
+  env: Record<string, string> = fake.env(),
+) {
   onTestFinished(() => fake.release())
   fake.script({ content: "lost", hold: true })
-  const worker = await inProcessWorker(job, handlers, { env: fake.env() })
+  const worker = await inProcessWorker(job, handlers, { env })
   await fake.waitForRequests(1, 30_000)
   expect(await worker.stop()).toBe(true)
   expect(await worker.wait()).toBe(EXIT_FAILED)
@@ -224,6 +229,23 @@ test("an advance whose yian settings differ is not resumed", async () => {
   const chat = makeJob(base())
   await stoppedRun(fake, chat)
   await expectNotResumed(advanceJob(chat), "DefaultsMismatchError", { ...fake.env(), YIAN_MAX_EVENT_BYTES: "12345" })
+})
+
+test("a run whose env sets a yian value that is part of its flow starts, and resumes, under that value", async () => {
+  const fake = await fakeLlm()
+  const where = base()
+  // The agent, which takes in the retries, is in the child flow.
+  const calls =
+    "id: calls\nname: calls\nuses:\n  echo: echo\ninput:\n  message: !str\nnodes:\n  said:\n    kind: call\n" +
+    "    call: echo\n    input:\n      message: ${input.message}\noutput: ${said.output}\n"
+  writeFiles(where.pin, { "flows/calls.yaml": calls })
+  const env = { ...fake.env(), YIAN_AGENT_RETRIES: "5" }
+  const chat = makeJob(where, "flows/calls.yaml")
+  await stoppedRun(fake, chat, undefined, env)
+  expect(fs.readFileSync(chat.log, "utf8")).toContain('"defaults":{"AGENT_RETRIES":5}')
+  fake.script({ content: "recovered" })
+  const rec = await run(advanceJob(chat), new Recorder(), { env })
+  expect([rec.outcome?.status, rec.outcome?.output]).toEqual(["succeeded", "recovered"])
 })
 
 /** A run of `flows/inbox.yaml` waiting for a message. */

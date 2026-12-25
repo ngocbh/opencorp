@@ -29,7 +29,7 @@ async function calls(office: RunningOffice, sid: string): Promise<AgentToolResul
   const session = (await office.session(sid)) as Session
   const log = path.join(office.paths.runs, session.run_ids!.at(-1)!, "log.jsonl")
   const found: AgentToolResult[] = []
-  for (const call of agentCalls(log)) found.push(...(await agentCall(log, call, { env: () => undefined })).toolResults)
+  for (const call of agentCalls(log)) found.push(...(await agentCall(log, call)).toolResults)
   return found
 }
 

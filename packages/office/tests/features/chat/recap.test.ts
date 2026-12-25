@@ -106,7 +106,7 @@ test.each(FLOWS)(
     expect(JSON.stringify(folds)).not.toContain(FRAME)
     expect(String(folds[1]![1]!.content)).toStartWith('{"previous_summary":"S1"}\n')
     // Nor does the chat carry it: a fresh run is seeded with the summary and the turns alone.
-    const seeded = await readSeed(job.log, { env: (key) => fake.env()[key], codeRoot: job.pin })
+    const seeded = await readSeed(job.log, job.pin)
     expect([seeded.summary, seeded.error]).toEqual(["S2", null])
     expect(seeded.history.flatMap((turn) => sent(turn as unknown as Record<string, unknown>[]))).toEqual([
       ...history.slice(2).flatMap(sent),

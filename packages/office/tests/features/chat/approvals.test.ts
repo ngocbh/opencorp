@@ -6,7 +6,7 @@ import path from "node:path"
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { parse, stringify } from "yaml"
 import { inspectRun } from "@ngocbh/yian/run"
-import type { GatedCall, ToolSource } from "@ngocbh/yian/tools"
+import type { GatedCall, GatedSource } from "@ngocbh/yian/tools"
 import { type Message, OFFICE, type ToolPart } from "@opencorp/protocol"
 import type { ScriptedReply } from "../../../src/testing/fake_llm.ts"
 import { type ApprovalHost, ChatApprovals } from "../../../src/features/chat/approvals.ts"
@@ -185,7 +185,7 @@ function savedRules(h: HarnessOffice): [string, string][] {
 
 /** The run the cards of `played` hold calls of. */
 const RUN = "run-played"
-const TERMINAL: ToolSource = { kind: "host", group: "terminal", tool: "run" }
+const TERMINAL: GatedSource = { kind: "host", group: "terminal", tool: "run" }
 
 /**
  * `ChatApprovals` of a new chat of minh's in ask mode, opened by `approver`, in a company with `files`, over a host

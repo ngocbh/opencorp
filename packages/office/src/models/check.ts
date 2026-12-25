@@ -209,12 +209,23 @@ export const CHECK_LIMITS: Readonly<Record<string, string>> = Object.freeze({
   YIAN_MODEL_RETRIES: "1",
 })
 
+/** What a run on `provider` reads its environment from: `base` (a worker's env from this process's by default) with
+ *  `provider.env` on top, then `limits`, so the provider's env can't lift them. A shell variable the office never sees
+ *  isn't in it, so it can't make the run work. */
+function runEnv(
+  provider: Provider,
+  base?: WorkerEnv,
+  limits?: Readonly<Record<string, string>>,
+): (name: string) => string | undefined {
+  const vars: Record<string, string | undefined> = { ...(base ?? workerEnv(process.env)), ...provider.env, ...limits }
+  return (name) => (Object.hasOwn(vars, name) ? vars[name] : undefined)
+}
+
 /** The secrets a run on `provider` in `base` (a worker's env from this process's by default) with `provider.env` on
  *  top may send, as yian lists them now: the key or sign-in of its connection, read again from its store, so tokens
  *  refreshed since are in it. */
 export function providerSecrets(provider: Provider, base?: WorkerEnv): string[] {
-  const vars: Record<string, string | undefined> = { ...(base ?? workerEnv(process.env)), ...provider.env }
-  const env = (name: string) => (Object.hasOwn(vars, name) ? vars[name] : undefined)
+  const env = runEnv(provider, base)
   return [...callCredentials(provider.llm_config, { env, connections: provider.store ?? false })]
 }
 
@@ -247,11 +258,8 @@ export async function runSetup(
     allowConnections?: readonly string[]
   },
 ): Promise<{ result: RunResult | null; message: string | null }> {
-  // The run gets the environment office runs get, so it authenticates the way they will: a shell variable the
-  // office never sees can't make it work.
-  // The limits go after the provider's env, so it can't lift them.
-  const vars: Record<string, string | undefined> = { ...(base ?? workerEnv(process.env)), ...provider.env, ...limits }
-  const env = (name: string) => (Object.hasOwn(vars, name) ? vars[name] : undefined)
+  // The environment office runs get, so it authenticates the way they will.
+  const env = runEnv(provider, base, limits)
   // An Azure deployment or a gateway's model is never in yian's list; the owner chose it on purpose.
   const handler = (message: string, type: string | undefined) => {
     if (!/^Model .* is not in the known model list/s.test(message)) process.emitWarning(message, type)
@@ -304,6 +312,7 @@ export async function modelProblem(
 ): Promise<string | null> {
   const flow = await loadFlow(embedded(checkModelYaml).toString("utf8"), {
     sourceLabel: "models/flows/check_model.yaml",
+    env: runEnv(provider, env, CHECK_LIMITS),
   })
   // Apart from the caller's signal: running out of time is a problem with the model, a caller's stop is not.
   const deadline = new AbortController()

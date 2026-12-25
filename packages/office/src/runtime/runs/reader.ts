@@ -196,10 +196,6 @@ export interface Index {
   kinds?: Promise<Map<string, string> | null>
 }
 
-/** What replaying a log or compiling its recorded flow reads: the run's environment, for its `YIAN_*` values, and
- *  the folder every CODE reference must stay inside. */
-export type FoldOptions = { env: (name: string) => string | undefined; codeRoot: string }
-
 /** An estimate of the bytes `index` holds, for the LRU. */
 export function cost(index: Index): number {
   return 512 + 160 * index.open.size + 48 * index.sparse.length + 96 * index.dividers.length
@@ -1131,8 +1127,8 @@ async function lastLineEnd(fd: number, size: number): Promise<number> {
 }
 
 /** `recordedKinds` of `path`, copied so they don't pin the recorded flow's text, their size added to `index.held`. */
-async function keptKinds(path: string, index: Index, options: FoldOptions): Promise<Map<string, string> | null> {
-  const kinds = await recordedKinds(path, options)
+async function keptKinds(path: string, index: Index, codeRoot: string): Promise<Map<string, string> | null> {
+  const kinds = await recordedKinds(path, codeRoot)
   if (kinds === null) return null
   const kept = new Map([...kinds].map(([nodePath, kind]) => [own(nodePath), own(kind)]))
   for (const nodePath of kept.keys()) index.held += 64 + nodePath.length
@@ -1156,14 +1152,14 @@ export function isDerived(event: RunEvent | null): boolean {
 
 /**
  * Record `seq` of the log `path` as `readEvent` reads it, a derived commit showing the value it accepted, rebuilt by
- * replaying the log as it is now through `foldRunLog` under `fold`; as written when the log is over `maxBytes` or the
- * replay fails (a CODE reference outside `fold.codeRoot`, other `YIAN_*` values, a log yian refuses). Null when there
- * is no such record. It indexes the log itself, and replays it in memory: the office runs it on the viewer thread.
+ * replaying the log as it is now through `foldRunLog`; as written when the log is over `maxBytes` or the replay fails
+ * (a CODE reference outside `codeRoot`, a log yian refuses). Null when there is no such record. It indexes the log
+ * itself, and replays it in memory: the office runs it on the viewer thread.
  */
 export async function rebuiltEvent(
   path: string,
   seq: number,
-  fold: FoldOptions,
+  codeRoot: string,
   maxBytes: number,
 ): Promise<RunEvent | null> {
   const index = await refresh(path, null)
@@ -1171,7 +1167,7 @@ export async function rebuiltEvent(
   if (!isDerived(event) || index.offset > maxBytes) return event
   let value: TypedValue | null
   try {
-    value = (await foldRunLog(path, fold)).records[seq]?.value ?? null
+    value = (await foldRunLog(path, { codeRoot })).records[seq]?.value ?? null
   } catch {
     return event
   }
@@ -1212,10 +1208,10 @@ export class RunLogReader {
    * null result too; null without compiling when the run start is over FLOW_BYTES. Null, not kept, until the run
    * start is indexed.
    */
-  kinds(path: string, index: Index, options: FoldOptions): Promise<Map<string, string> | null> {
+  kinds(path: string, index: Index, codeRoot: string): Promise<Map<string, string> | null> {
     // An empty log or a run start still being written gets its kinds on a later refresh of the same index.
     if (index.startEnd === null) return Promise.resolve(null)
-    index.kinds ??= index.startEnd <= FLOW_BYTES ? keptKinds(path, index, options) : Promise.resolve(null)
+    index.kinds ??= index.startEnd <= FLOW_BYTES ? keptKinds(path, index, codeRoot) : Promise.resolve(null)
     return index.kinds
   }
 

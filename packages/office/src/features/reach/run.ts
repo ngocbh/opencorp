@@ -207,8 +207,10 @@ async function replayed(ctx: ReachContext): Promise<Spec> {
 /** Runs reach_hq with no `llmConfig` and no connections: one TOOL node, so yian resolves no model, and none of the
  *  user's own logins is opened. */
 export async function runReach(ctx: ReachContext): Promise<Reached> {
-  const flow = await loadFlow(embedded(reachYaml).toString("utf8"), { sourceLabel: "features/reach/flows/reach_hq.yaml" })
   const vars = workerEnv(ctx.env)
+  const env = (name: string) => (Object.hasOwn(vars, name) ? vars[name] : undefined)
+  const sourceLabel = "features/reach/flows/reach_hq.yaml"
+  const flow = await loadFlow(embedded(reachYaml).toString("utf8"), { sourceLabel, env })
   const result = await runFlow(
     flow,
     {},
@@ -218,7 +220,7 @@ export async function runReach(ctx: ReachContext): Promise<Reached> {
       numWorkers: 0,
       context: new Replaying(ctx),
       signal: ctx.signal,
-      env: (name) => (Object.hasOwn(vars, name) ? vars[name] : undefined),
+      env,
     },
   )
   if (result.status !== "succeeded") return { outcome: "broken", detail: result.failure?.message ?? "the replay failed" }

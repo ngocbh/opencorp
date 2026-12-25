@@ -227,7 +227,7 @@ export interface ActorContext {
   sopFlow(session: SessionRecord): Promise<ComposedFlow>
   /** The clock and sleeps of the wake-at timer (yian's `Scheduler`; `realScheduler` in the office). */
   readonly scheduler: Scheduler
-  /** The office's environment its workers start from, for a seed's `workerEnv`: the chat harness passes its
+  /** The office's environment its workers start from, for a worker's env (`workerEnv`): the chat harness passes its
    *  registry's. */
   readonly environ: Env
   /** The office's run index, brought up to date before an ended run is reported; the chat harness passes
@@ -4095,7 +4095,7 @@ export class SessionActor implements LiveCalls {
       // Until it has what it carries (`#seedGiven`), an office stop must not lose it.
       if (seed !== null) {
         run.unseeded = true
-        const { log, env: _env, cancel: _cancel, ...how } = seed
+        const { log, cancel: _cancel, ...how } = seed
         const from = path.basename(path.dirname(log))
         this.#recordHeld(() => ({ seed: { run_id: runId, from, ...how, esc: false } }))
       }
@@ -4563,8 +4563,7 @@ export class SessionActor implements LiveCalls {
   }
 
   /** What a fresh run of `session` takes its history from: the newest of its runs that has a log, but none that
-   *  stopped before it had what it was to carry (`carried`); read with the office's allowed environment and that run's
-   *  connection's (none when it can't be resolved now), and cancelled if it hasn't finished. Over the cost cap (a
+   *  stopped before it had what it was to carry (`carried`); cancelled if it hasn't finished. Over the cost cap (a
    *  reopened side chat's) what that run never read is held for the advance after a raise. The fresh run answers the
    *  messages of a turn cut off with that run by itself when the run only couldn't go on (`RETRIED`; `why` is the end
    *  reason of the current one, not stored yet), unless the chat ends or Esc stopped that turn, as the run's log says,
@@ -4577,7 +4576,6 @@ export class SessionActor implements LiveCalls {
     const held = this.#held()
     const runId = carried(session.run_ids, held).findLast((id) => fs.existsSync(this.#logOf(id)))
     if (runId === undefined) return null
-    const env = await this.#seedEnv(runId)
     await this.#pinsOf(session)
     const hold = !this.#ending && this.#capped()
     const ended = runId === this.#runId ? why : (this.#ctx.store.getRun(runId)?.endReason ?? null)
@@ -4589,12 +4587,7 @@ export class SessionActor implements LiveCalls {
     const stopped = passed === null ? this.#hushed && !this.#escTold() : passed.esc
     if (cut !== "drop" && (this.#ending || stopped)) cut = "keep"
     const without = passed?.without === undefined ? {} : { without: passed.without }
-    return { log: this.#logOf(runId), env, cancel: true, hold, cut, ...without }
-  }
-
-  /** The env a worker reads run `runId`'s log with: the office's allowed one and that run's connection's. */
-  async #seedEnv(runId: string): Promise<Record<string, string>> {
-    return { ...workerEnv(this.#ctx.environ), ...((await this.#ranProvider(runId))?.env ?? {}) }
+    return { log: this.#logOf(runId), cancel: true, hold, cut, ...without }
   }
 
   /** The provider run `runId` was given for the connection and model its row records, as its spawn chose it

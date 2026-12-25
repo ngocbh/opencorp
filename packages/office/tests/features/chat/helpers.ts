@@ -1243,7 +1243,7 @@ export function runLog(o: { office: Office }, sid: string): string {
 export async function toolResults(o: { office: Office }, sid: string): Promise<AgentToolResult[]> {
   const log = runLog(o, sid)
   const found: AgentToolResult[] = []
-  for (const call of agentCalls(log)) found.push(...(await agentCall(log, call, { env: () => undefined })).toolResults)
+  for (const call of agentCalls(log)) found.push(...(await agentCall(log, call)).toolResults)
   return found
 }
 

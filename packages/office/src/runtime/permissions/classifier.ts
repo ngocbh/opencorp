@@ -485,6 +485,7 @@ async function classify(
   try {
     const flow = await loadFlow(embedded(flowYaml).toString("utf8"), {
       sourceLabel: "runtime/permissions/flows/classify_command.yaml",
+      env,
     })
     const result = await withWarnings(warned, () =>
       runFlow(flow, data, {
