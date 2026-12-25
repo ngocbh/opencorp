@@ -72,6 +72,10 @@ For each employee you allow MCP servers, doctor lists those servers and whether 
 by name only, and warns when a harness the employee uses doesn't ([MCP servers](/instruments/#mcp-servers),
 [Give an employee GitHub](/github/)).
 
+For employees who [read GitHub with your account](/github/#let-an-employee-read-with-your-account), doctor names them
+and the account, and warns when the GitHub CLI is missing or signed out, or when your sign-in holds more than a plain
+`gh auth login` asks for.
+
 On Linux, when `kernel.yama.ptrace_scope` is 0, or the kernel has no Yama, any program of yours can
 read the memory of another. A program your employee's command starts could then read the shell it runs
 in, including the values OpenCorp uses to tell when a command there ends, and fake them: while the
