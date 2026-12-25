@@ -49,6 +49,10 @@ const READABLE = new Set([
 const READABLE_ACTIONS = new Set(["jobs", "runs", "workflows"])
 
 const METHODS = ["GET", "POST", "PATCH", "PUT", "DELETE"]
+const PUSH = "Push"
+const PUSH_NEW = "Push a new branch"
+/** The pushes that drop nothing, as their cards name them. */
+const PLAIN_PUSHES: ReadonlySet<unknown> = new Set([PUSH, PUSH_NEW])
 /** The longest a push may take: GitHub checks what it gets before it answers. */
 const PUSH_TIMEOUT_MS = 300_000
 /** The most characters of a push's commits its card shows, as the card escapes them: one that can't show its target
@@ -220,6 +224,18 @@ export class GithubDesk {
     return (await this.#push(args, signal)).target
   }
 
+  /** Whether the change `args` ask for, described as `target`, is an everyday one: a push to a branch other than the
+   *  default one that drops nothing, a new pull request or a comment, on the folder's own repository. Any other is
+   *  risky, one the office doesn't know included. */
+  everyday(args: Readonly<Record<string, unknown>>, target: GithubTarget): boolean {
+    const own = this.#host.repository()?.toLowerCase()
+    if (own === undefined || this.#repository(args).toLowerCase() !== own) return false
+    if ((args.push ?? null) !== null) return target.default_branch !== true && PLAIN_PUSHES.has(target.action)
+    const [first, id, then, ...rest] = writePath(args.path).parts
+    if (args.method !== "POST" || rest.length > 0) return false
+    return (first === "pulls" && id === undefined) || ((first === "pulls" || first === "issues") && then === "comments")
+  }
+
   /** The tool; `approved` says what the card a person said Yes to for a call names, or null when there is none. */
   tools(approved: (callId: string | undefined) => GithubTarget | null): Record<string, OfficeTool> {
     return {
@@ -375,7 +391,7 @@ export class GithubDesk {
     }
     const shown = shownCommits(commits, ids)
     const target = {
-      action: drops ? "Force-push, dropping commits the branch has now" : from === null ? "Push a new branch" : "Push",
+      action: drops ? "Force-push, dropping commits the branch has now" : from === null ? PUSH_NEW : PUSH,
       repository,
       branch,
       ...(branch === main ? { default_branch: true } : {}),

@@ -89,12 +89,18 @@ test("a change or a push on GitHub asks in every mode, even under an allow rule,
     for (const args of writes) {
       for (const rules of [[], [rule("allow", "host github")], [rule("allow", "host github github")]]) {
         for (const mode of ["auto", "default", "ask"] as const) {
-          expect(decideCall(call(source, args), { mode, rules, blocked: null })).toEqual({ verdict: "ask", reason: why, rules: [] })
+          // Only in auto may the owner's own message stand for their Yes.
+          const asked = mode === "auto" ? { unlessAsked: true as const } : {}
+          expect(decideCall(call(source, args), { mode, rules, blocked: null })).toEqual({ verdict: "ask", reason: why, rules: [], ...asked })
         }
         expect(decideCall(call(source, args), { mode: "dontAsk", rules, blocked: null })).toEqual(DONT(why))
       }
     }
     expect(decideCall(call(source, { method: "GET", path: "issues" }), { mode: "auto", rules: [], blocked: null })).toEqual(run("read-only"))
+    // An ask rule, or a rules file that doesn't load, asks whatever they said.
+    for (const policy of [{ rules: [rule("ask", "host github")], blocked: null }, { rules: [], blocked: "rules.yaml doesn't load" }]) {
+      expect(decideCall(call(source, writes[0]), { mode: "auto", ...policy })).not.toHaveProperty("unlessAsked")
+    }
   }
 })
 

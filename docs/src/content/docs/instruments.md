@@ -39,7 +39,7 @@ Every tool call your employee's model makes goes through the chat's mode and rul
 | Starting a Codex or Claude Code session, or an SOP thread | Runs | Runs | Asks | Runs |
 | The [`github` tool](/github/#let-an-employee-use-your-account), on the folder's repository | Runs | Runs | Runs | Runs |
 | The `github` tool, on a repository it names | Asks | Asks | Asks | Refused, unless an allow rule covers it |
-| A change or a push with the `github` tool | Asks, whatever an allow rule says | Asks, whatever an allow rule says | Asks, whatever an allow rule says | Refused |
+| A change or a push with the `github` tool | Runs if [you asked for it](/github/#when-it-asks-you) in the chat; else asks, whatever an allow rule says | Asks, whatever an allow rule says | Asks, whatever an allow rule says | Refused |
 | A tool module's or an MCP server's tool | Auto's check | Asks | Asks | Refused, unless an allow rule covers it |
 | A flow granted to your employee | Runs | Runs | Runs | Runs if an allow rule covers each module and MCP tool it calls |
 
@@ -61,7 +61,8 @@ Every tool call your employee's model makes goes through the chat's mode and rul
   `people/<handle>/rules.yaml`. Name a flow [by its file](#rules-on-a-flow) rather than by its name.
 - **Auto's check** is a model call on the office's connection. It reads the command, or the tool and its arguments,
   never your employee's reason, with your secrets taken out. What it says run runs; the rest asks you, and `dontAsk`
-  refuses it. A command over 1000 bytes asks without it.
+  refuses it. A command over 1000 bytes asks without it. For a change on GitHub it reads the change and your own
+  messages in the chat, and says whether [you asked for it](/github/#when-it-asks-you).
 - **Cards.** A card shows the call and why it asks. When the call's tool says what the call acts on (derived from the
   validated call, not taken from your employee's reply text, though it may repeat the call's arguments), the card
   shows that first; a card that can't show it whole offers only No. Yes runs it once; "Don't ask again this session"

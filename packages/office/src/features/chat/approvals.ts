@@ -20,7 +20,7 @@ import {
   Check, type CheckRecord, type CheckRunner, type CheckWorkers, inWorker,
 } from "../../runtime/permissions/classifier.ts"
 import { type CallPolicy, cardDenied, type ToolCall } from "../../runtime/permissions/gate.ts"
-import { type Mode, type Permissions, type Rule, RuleBook, type Where } from "../../runtime/permissions/policy.ts"
+import { type Asked, type Mode, type Permissions, type Rule, RuleBook, type Where } from "../../runtime/permissions/policy.ts"
 import { holdApproval, readAnswer } from "../../runtime/questions/approval.ts"
 import type { OnQuestion } from "../../runtime/questions/ask.ts"
 import type { AnswerKind } from "../../runtime/sessions/harness.ts"
@@ -57,6 +57,8 @@ export interface ApprovalHost {
   ran?(group: string, tool: string, callId: string): boolean
   /** What held call `call` acts on, looked up for its card (`GateHost.describe`). */
   describe?(call: ToolCall, signal: AbortSignal): Promise<Described> | null
+  /** What the session's person said that may ask for a change on GitHub (`GateHost.asked`). */
+  asked?(target: Readonly<Record<string, unknown>>, everyday: boolean): Asked | null
   /** Runs held call `callId` once (`release`), `note` kept in the run log; `card`'s answer is consumed once the run
    *  takes it. */
   release(callId: string, note: string | null, card: QuestionRecord | null): Promise<void>
@@ -204,6 +206,7 @@ export class ChatApprovals {
       denied: (card) => this.denied(card),
       asking: (call) => this.#asking(call),
       describe: (call, signal) => host.describe?.(call, signal) ?? null,
+      asked: (target, everyday) => host.asked?.(target, everyday) ?? null,
       cards: {
         byCall: (callId) => this.#store.getQuestionByCall(callId),
         answer: (card, value, kind, by) => this.#answer(card, value, kind, by),

@@ -5,10 +5,11 @@
 import { iterRunRecords, type PendingCall } from "@ngocbh/yian/run"
 import { type GateDecision, pending, type ToolSource } from "@ngocbh/yian/tools"
 import {
-  afterCheck, type CallDecision, type CallPolicy, decideCall, decideCommand, resent, type ToolCall, toolCard,
+  afterCheck, type CallDecision, type CallPolicy, decideCall, decideCommand, MAX_CHECK_BYTES, resent, type ToolCall,
+  toolCard,
 } from "../../runtime/permissions/gate.ts"
 import {
-  type ApprovalCard, type Basis, type CheckInput, type Decided, judged, type Verdict,
+  type ApprovalCard, type Asked, type Basis, type CheckInput, type Decided, judged, type Verdict,
 } from "../../runtime/permissions/policy.ts"
 import { approvalResult, type HeldCard, nowDontAsk, readAnswer, YES } from "../../runtime/questions/approval.ts"
 import { LINE_CAP } from "../../runtime/runs/reader.ts"
@@ -17,6 +18,7 @@ import type { QuestionRecord } from "../../runtime/store/store.ts"
 import { errorName, type OfficeGatedCall } from "../../runtime/worker/rpc.ts"
 import { type CommandPlan, decidedFor } from "../../tools/terminal/terminal.ts"
 import { redact } from "../../util/redact.ts"
+import { askedNote, changeLine } from "./owner_words.ts"
 
 /** What a terminal call is refused with when the gate can't read what it would act on. */
 const CANT_READ = "Not run: the shell this command was for can't be read now; run it again."
@@ -43,8 +45,11 @@ export interface GateCards {
 export type Asking = { readonly refused: string } | { readonly always: boolean }
 
 /** What a held call would act on, found out before its card is made (`GateHost.describe`): what the card says, or why
- *  the call can't run, which the model reads in the card's place. */
-export type Described = { readonly target: Readonly<Record<string, unknown>> } | { readonly refused: string }
+ *  the call can't run, which the model reads in the card's place. `everyday` marks a change on GitHub that is easy to
+ *  undo (`GithubDesk.everyday`). */
+export type Described =
+  | { readonly target: Readonly<Record<string, unknown>>; readonly everyday?: boolean }
+  | { readonly refused: string }
 
 /** What the gate needs of the session's host. Each is called on the host's serial queue, as the answer, switch or
  *  frame that leads to it is. */
@@ -92,6 +97,9 @@ export interface GateHost {
   /** What held call `call`, which would ask, acts on, when its tool must look it up (a change on GitHub); null for any
    *  other call. It runs off the host's queue, as Auto's check does, and stops when `signal` aborts. */
   describe?(call: ToolCall, signal: AbortSignal): Promise<Described> | null
+  /** What the session's person said that may ask for change `target` on GitHub, as its run's log has it now
+   *  (`ownerWords`); null when nothing they said can stand for their Yes. */
+  asked?(target: Readonly<Record<string, unknown>>, everyday: boolean): Asked | null
   readonly cards: GateCards
   /** Gets log lines, never a call's arguments. */
   log(line: string): void
@@ -107,8 +115,10 @@ interface Hold {
   readonly runId: string
   readonly callId: string
   call: ToolCall
-  /** Whether what it acts on was looked up (`GateHost.describe`). */
-  described?: boolean
+  /** What it acts on, once looked up (`GateHost.describe`). */
+  described?: Exclude<Described, { refused: string }>
+  /** What the check said of whether its person asked for it (`GateHost.asked`), and on which words. */
+  asked?: { readonly words: string; readonly verdict: Verdict }
   /** Whether it is a terminal command or typed line, which only the command reader decides. */
   readonly terminal: boolean
   readonly command: Planned | null
@@ -141,6 +151,8 @@ export class CallGate {
   readonly #refusedReplies = new Map<string, string>()
   /** The calls the gate held, by call id, until each is answered, released, completed or closed. */
   readonly #holds = new Map<string, Hold>()
+  /** What each change released on its person's own words acts on, by call id, which the call is held to. */
+  readonly #asked = new Map<string, Readonly<Record<string, unknown>>>()
   /** The calls this gate released, by call id: a call yian sends again after a stop or crash runs only if it was. */
   readonly #released = new Set<string>()
 
@@ -186,8 +198,11 @@ export class CallGate {
     }
   }
 
-  /** What the card of tool call `callId` says it acts on, when a person said Yes to it; else null. */
+  /** What the card of tool call `callId` says it acts on, when a person said Yes to it, or what the call was released to
+   *  do when they had asked for it themselves; else null. */
   approved(callId: string | undefined): Readonly<Record<string, unknown>> | null {
+    const asked = callId === undefined ? undefined : this.#asked.get(callId)
+    if (asked !== undefined) return asked
     const card = callId === undefined ? undefined : this.#host.cards.byCall(callId)
     if (card?.source !== "approval" || card.approval?.kind !== "tool" || card.answered_by === null) return null
     if (card.status !== "answered" && card.status !== "consumed") return null
@@ -373,6 +388,22 @@ export class CallGate {
         return
       case "ask": {
         if (this.#describe(hold)) return
+        if (decision.unlessAsked === true) {
+          const { asked } = hold
+          const words = this.#words(hold)
+          if (words !== null && asked?.words !== JSON.stringify(words)) return this.#judgeAsked(hold, words)
+          if (words !== null && asked !== undefined) {
+            const { verdict } = asked
+            if (verdict.verdict === "run" && !verdict.failed) {
+              const target = hold.described!.target
+              this.#holds.delete(hold.callId)
+              this.#asked.set(hold.callId, target)
+              return this.#release(hold, askedNote(changeLine(target), verdict.run), null, false)
+            }
+            const why = verdict.failed ? `its check couldn't judge this: ${verdict.reason}` : verdict.reason
+            decision = { ...decision, reason: `${decision.reason}. Auto's check: ${why}` }
+          }
+        }
         let always = false
         if (this.#host.asking !== undefined) {
           const asking = await this.#asking(hold)
@@ -400,7 +431,7 @@ export class CallGate {
   /** Whether what held call `hold` acts on is being looked up for its card (`GateHost.describe`), in the background:
    *  once it is known the call is decided again, or completed with why it can't run. */
   #describe(hold: Hold): boolean {
-    if (hold.described === true) return false
+    if (hold.described !== undefined) return false
     const stop = new AbortController()
     const looking = this.#host.describe?.(hold.call, stop.signal) ?? null
     if (looking === null) return false
@@ -419,13 +450,32 @@ export class CallGate {
           await this.#host.completeCall(hold.callId, found.refused)
         } else {
           hold.call = { ...hold.call, target: found.target }
-          hold.described = true
+          hold.described = found
           await this.#settle(hold, null)
         }
         this.#host.settle("after what a held call acts on")
       })
     })()
     return true
+  }
+
+  /** What its person said that may ask for held change `hold`, now; null when it has none, or was never described. */
+  #words({ described }: Hold): Asked | null {
+    return described === undefined ? null : (this.#host.asked?.(described.target, described.everyday === true) ?? null)
+  }
+
+  /** Runs the check of whether `asked`, its person's own words, ask for held change `hold`, in the background; then the
+   *  call is decided again (`#act`), and checked again if they said more meanwhile. */
+  #judgeAsked(hold: Hold, asked: Asked): void {
+    const command = JSON.stringify({ ...hold.described!.target, arguments: numbers(hold.call.arguments) }, null, 1)
+    const long = Buffer.byteLength(command) > MAX_CHECK_BYTES
+    const words = JSON.stringify(asked)
+    const act = (verdict: Verdict) => {
+      hold.asked = { words, verdict }
+      return this.#settle(hold, null)
+    }
+    if (long) return this.#host.post("a change too long to check", () => act({ verdict: "ask", reason: "it is too long to check" }))
+    this.#check(hold, { kind: "github", command, profile: "none", cwd: "", host: "", asked }, act)
   }
 
   /** What the host makes of held call `hold` before its card (`asking`); when the host can't say, it is refused, so no
@@ -446,6 +496,15 @@ export class CallGate {
    * Auto's check. Nothing happens once the check was stopped, the call closed, or the run is no longer live.
    */
   #judge(hold: Hold, input: CheckInput, rules: readonly string[]): void {
+    this.#check(hold, input, (verdict) => {
+      const now = this.#decide(hold)
+      const mode = this.#host.policy().mode
+      return this.#act(hold, now.verdict === "check" ? afterCheck(verdict, rules, mode) : now)
+    })
+  }
+
+  /** Runs the check on `input` for held call `hold`, as `#judge` says, and gives `act` its verdict. */
+  #check(hold: Hold, input: CheckInput, act: (verdict: Verdict) => Promise<void>): void {
     const stop = new AbortController()
     hold.check = stop
     void (async () => {
@@ -459,9 +518,7 @@ export class CallGate {
       this.#host.post("a check's verdict", async () => {
         await this.#host.reload?.()
         if (this.#holds.get(hold.callId) !== hold || this.#host.liveRun() !== hold.runId) return
-        const now = this.#decide(hold)
-        const mode = this.#host.policy().mode
-        await this.#act(hold, now.verdict === "check" ? afterCheck(verdict, rules, mode) : now)
+        await act(verdict)
         this.#host.settle("after a check")
       })
     })()
@@ -588,7 +645,14 @@ function numbers(value: unknown): unknown {
   return value
 }
 
-/** `input` with each of `secrets` redacted from its command, which a model reads. */
+/** `input` with each of `secrets` redacted from its command and what the person said, which a model reads. */
 function redacted(input: CheckInput, secrets: readonly string[]): CheckInput {
-  return secrets.length === 0 ? input : { ...input, command: redact(input.command, [], secrets) }
+  if (secrets.length === 0) return input
+  const clean = (text: string) => redact(text, [], secrets)
+  const { asked } = input
+  return {
+    ...input,
+    command: clean(input.command),
+    ...(asked === undefined ? {} : { asked: { ...asked, said: asked.said.map(clean), done: asked.done.map(clean) } }),
+  }
 }

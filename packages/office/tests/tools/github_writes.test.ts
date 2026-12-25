@@ -111,6 +111,25 @@ test("what a risky change does is named: a merge, a deleted branch, the settings
   expect(await says("PUT", "branches/main/protection")).toBe("Change something on GitHub")
 })
 
+test("only a push that drops nothing off the default branch, a new pull request and a comment are everyday, here alone", async () => {
+  const { desk, folder, base } = setup()
+  const every = async (args: Record<string, unknown>) => desk.everyday(args, await desk.describe(args, signal))
+  const write = (method: string, at: string, more = {}) => every({ method, path: at, ...more })
+  const to = commit(folder, "a.txt")
+  expect(await every({ push: { branch: "fix", commit: to } })).toBe(true)
+  expect(await write("POST", "pulls")).toBe(true)
+  expect(await write("POST", "issues/7/comments")).toBe(true)
+  expect(await write("POST", "pulls/7/comments", { repository: "Acme/Shop" })).toBe(true)
+  expect(await every({ push: { branch: "main", commit: to } })).toBe(false)
+  expect(await write("POST", "pulls", { repository: "acme/other" })).toBe(false)
+  for (const [method, at] of [
+    ["PUT", "pulls/7/merge"], ["DELETE", "issues/comments/7"], ["PATCH", "issues/7"], ["POST", "issues"],
+    ["POST", "pulls/7/reviews"], ["PATCH", ""], ["POST", "git/refs"], ["POST", "releases"], ["POST", "commits/x/comments"],
+  ] as const) expect([at, await write(method, at)]).toEqual([at, false])
+  git(folder, "push", "-q", "origin", `${to}:refs/heads/fix`)
+  expect(await every({ push: { branch: "fix", commit: base, force: true } })).toBe(false)
+})
+
 test("a change or a push nobody approved, or one sent again, isn't done", async () => {
   const { desk, folder, sent } = setup()
   const push = { push: { branch: "fix", commit: commit(folder, "a.txt") } }

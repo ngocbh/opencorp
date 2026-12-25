@@ -94,13 +94,22 @@ export type Decision =
 
 /** What Auto's check is told: the command or typed line, the shell's profile, its folder ("" when unknown), and the
  *  ssh host it runs on ("" for this machine); or, for a tool call (`kind: "tool"`, `profile: "none"`, no folder or
- *  host), its words and its arguments as JSON. Never the agent's own reason. */
+ *  host), its words and its arguments as JSON; or, for a change on GitHub (`kind: "github"`, the rest as for a tool),
+ *  the change as JSON and what the person said (`asked`). Never the agent's own reason. */
 export interface CheckInput {
-  readonly kind: Action["kind"] | "tool"
+  readonly kind: Action["kind"] | "tool" | "github"
   readonly command: string
   readonly profile: Where["profile"] | "none"
   readonly cwd: string
   readonly host: string
+  readonly asked?: Asked
+}
+/** What a person said that may ask for a change on GitHub: whether the change is `risky`, their messages (`said`,
+ *  oldest first) and the changes made since (`done`). */
+export interface Asked {
+  readonly risky: boolean
+  readonly said: readonly string[]
+  readonly done: readonly string[]
 }
 /** Auto's check's answer, with a one-line reason; `failed` when the check couldn't judge, and `reason` says why. */
 export interface Verdict {
