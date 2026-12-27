@@ -609,6 +609,50 @@ token can.
 a harness they use doesn't. Its lint warns about each allowed server. [Give an employee GitHub](/github/) sets up
 GitHub's server.
 
+## The browser
+
+An employee's Codex and Claude Code can drive a browser of the office's: open a page, click, type, read it, and take
+a screenshot. Use it to let them test a web app they run in their shell, or read a site you list. Nobody has it until
+you install it once and grant it:
+
+```sh
+opencorp browser install
+```
+
+```yaml
+# people/<handle>/person.yaml
+tools: [yian, claude, browser]
+permissions:
+  filesystem:
+    write: workspace
+  network:
+    hosts: [docs.example.com]
+    localhost: true
+```
+
+Commit, and start a new chat. The install puts Chromium (200 to 350 MB) in `~/.opencorp/office/browser`. It works on
+macOS and Linux; on Linux, Chromium also needs its system libraries, and the install names the ones the machine lacks.
+
+- **What it reaches.** What the employee's commands reach under [`permissions.network`](#the-shells-network), and
+  no more: the hosts you list; with `localhost: true`, apps on the machine's localhost; with `network: true`, every
+  host. It never reaches the office's own ports. A page on another host fails with a connection error, and the
+  employee is told at the session's start that this is the office refusing the host and that you add hosts in their
+  `person.yaml`. The browser never asks you about a host, whatever `network.ask` says.
+- **What it can't open.** No `file://` address, so no file on your disk. It runs in a sandbox of its own that reads
+  none of your home.
+- **Signed in nowhere.** Each session gets its own browser with an empty profile, gone when the session
+  ends. It has none of your cookies, passwords or extensions.
+- **Screenshots** and saved pages land in the session's temp folder, where the employee's commands read them.
+- **No asking.** Its tools run without an approval card. Two are off: the one that runs code the model writes in the
+  browser server's own process, and file upload.
+- **In Codex,** the browser is a server named `browser`. If your `~/.codex/config.toml` defines a server of that
+  name, the employee's Codex sessions get no browser, and the office's log says so.
+
+A session that can't have its browser still starts, without the tools, and the office's log says why. `opencorp
+doctor` warns when someone is granted `browser` and it isn't installed or doesn't start, and the company's lint
+reports a grant that does nothing: an employee who uses neither Codex nor Claude Code, or whose network reaches
+nothing.
+
 ## Where the permission stops
 
 - **A flow's own steps.** Only the calls your employee's model makes go through the mode. A granted flow's own steps

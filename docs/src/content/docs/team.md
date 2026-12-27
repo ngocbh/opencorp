@@ -185,6 +185,10 @@ To let your employee's Codex and Claude Code use one of your MCP servers, name i
 whatever your GitHub token can. See [MCP servers](/instruments/#mcp-servers), and
 [Give an employee GitHub](/github/) to set up GitHub's server.
 
+To let their Codex and Claude Code drive a browser, run `opencorp browser install` once and add `browser` to their
+`tools`. It reaches only what their network setting does, and is signed in nowhere. See
+[The browser](/instruments/#the-browser).
+
 ## SOPs
 
 An SOP is work your employee does again and again, written as a flow, such as handing a task to a harness. List your
