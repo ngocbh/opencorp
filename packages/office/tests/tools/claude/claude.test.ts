@@ -7,6 +7,7 @@ import path from "node:path"
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { type EmployeePermission, claudeStart } from "../../../src/runtime/sandbox/harness_profile.ts"
 import type { AskHost, HostAnswer } from "../../../src/runtime/sandbox/proxy.ts"
+import { PLAYWRIGHT_VERSION, browserInstall } from "../../../src/runtime/sandbox/browser.ts"
 import { mcpFolder } from "../../../src/runtime/sandbox/harness_temp.ts"
 import { startIn } from "../../../src/tools/claude/mcp.ts"
 import { type FakeClaude, type FakeClaudeScript, installFakeClaude } from "../../../src/testing/fake_claude.ts"
@@ -366,6 +367,67 @@ test("the MCP servers an employee may use reach Claude Code in a 0600 file in th
   expect(logged).toEqual([])
   const output = fs.readFileSync(path.join(root, "claude.log"), "utf8")
   for (const token of TOKENS) expect(output).not.toContain(token)
+})
+
+/** A browser install in `root`: a `playwright-core` at the pinned version, and the headless shell it names. */
+function browserIn(root: string) {
+  const pw = path.join(root, "node_modules", "playwright-core")
+  fs.mkdirSync(pw, { recursive: true })
+  fs.writeFileSync(path.join(pw, "package.json"), JSON.stringify({ version: PLAYWRIGHT_VERSION }))
+  fs.writeFileSync(path.join(pw, "browsers.json"), JSON.stringify({ browsers: [{ name: "chromium-headless-shell", revision: "7" }] }))
+  const build = path.join(root, "builds", "chromium_headless_shell-7", "chrome-headless-shell-mac-arm64")
+  fs.mkdirSync(build, { recursive: true })
+  fs.writeFileSync(path.join(build, "chrome-headless-shell"), "")
+  return browserInstall(root, "arm64")!
+}
+
+test("a start given the office's browser loads it as the browser server, sandboxed, beside the owner's servers; its tools run unasked but the two no session gets", () => {
+  const { root, home, tmp, prompt, fake, permission } = layout()
+  const mcpHome = mcpFolder(path.join(home, ".opencorp"), "s1")
+  const config = path.join(home, ".claude.json")
+  // The owner's own server of that name gives way to the office's.
+  fs.writeFileSync(config, JSON.stringify({ mcpServers: { ...SERVERS, browser: { command: "theirs" } } }))
+  const browser = {
+    install: browserIn(path.join(root, "browser")),
+    runtime: process.execPath,
+    route: { session: "s1", token: "the-route-token", port: 41234, join: null },
+  }
+  const p = permission({ allowedMcp: ["github", "browser"], mcpHome })
+  const options = { claude: fake.claude, configDir: path.join(home, ".claude"), claudeJson: config, promptDir: prompt }
+  const session = claudeSession(p, { ...options, browser })
+  const file = path.join(mcpHome, "opencorp.mcp.json")
+  expect(session.mcp).toEqual({ file, servers: ["github", "browser"], missing: [] })
+  const written = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers
+  expect(Object.keys(written)).toEqual(["github", "browser"])
+  const private_ = path.join(mcpHome, "browser")
+  expect(written.browser.command).toBe("/bin/sh")
+  expect(written.browser.args).toEqual(expect.arrayContaining(["/usr/bin/sandbox-exec", path.join(private_, "profile.sb")]))
+  // Its files are the office's, where the employee can't read; what it saves is where they can.
+  expect(fs.readdirSync(private_).sort()).toEqual(["config.json", "launcher.cjs", "profile.sb", "tmp"])
+  expect(fs.statSync(private_).mode & 0o777).toBe(0o700)
+  const out = path.join(tmp, "browser")
+  expect(JSON.parse(fs.readFileSync(path.join(private_, "config.json"), "utf8")).outputDir).toBe(out)
+  expect(fs.statSync(out).mode & 0o777).toBe(0o700)
+  const permissions = settingsOf(session.command).permissions
+  expect(permissions.allow).toEqual(["mcp__github__*", "mcp__browser__*"])
+  expect(permissions.deny).toEqual(
+    expect.arrayContaining(["mcp__browser__browser_run_code", "mcp__browser__browser_file_upload"]),
+  )
+  expect(session.command.join("\n") + fs.readFileSync(file, "utf8")).not.toContain("the-route-token")
+  // With no server of the owner's allowed, the browser is the only one; without the MCP folder there is no start.
+  const { tmp: tmp2, prompt: prompt2, home: home2, fake: fake2, permission: permission2 } = layout()
+  const alone = claudeSession(permission2({ mcpHome: mcpFolder(path.join(home2, ".opencorp"), "s2") }), {
+    claude: fake2.claude,
+    configDir: path.join(home2, ".claude"),
+    promptDir: prompt2,
+    browser,
+  })
+  expect(alone.mcp.servers).toEqual(["browser"])
+  expect(settingsOf(alone.command).permissions.allow).toEqual(["mcp__browser__*"])
+  expect(fs.existsSync(path.join(tmp2, "browser"))).toBe(true)
+  const bare = layout()
+  const none = { claude: bare.fake.claude, configDir: path.join(bare.home, ".claude"), promptDir: bare.prompt, browser }
+  expect(() => claudeSession(bare.permission(), none)).toThrow(/office's MCP folder/)
 })
 
 test("with no MCP server allowed, or none of those allowed defined, nothing is written and no server loads", () => {
