@@ -24,6 +24,9 @@ import { hqChecks, hqPortChecks, hqStatus } from "../hq/checks.ts"
 import type { Env } from "../../util/env.ts"
 import { strerror } from "../../util/errors.ts"
 import { type CheckOptions, checks, colour, exitCode, report } from "../../features/doctor/doctor.ts"
+import { BrowserInstallError, installBrowser } from "../../features/setup/browser.ts"
+import { bunRuntime } from "../../platform.ts"
+import { OfficePaths } from "../../util/home.ts"
 import * as fallback from "../../runtime/service/fallback.ts"
 import { type InitOptions, init } from "../../features/setup/init.ts"
 import { defaultHost, type Host, type Launch, launch, ServiceError, wantedHome } from "../../runtime/service/launch.ts"
@@ -75,6 +78,8 @@ export interface Setup {
   offboard: typeof offboard
   /** The doctor's checks' own options (none: their defaults). */
   doctor: Partial<Omit<CheckOptions, "host" | "environ">>
+  /** Runs `opencorp browser install`. */
+  browser: typeof installBrowser
   /** How `start`, `restart` and `stop` find the running daemon (none: `service.findDaemon`'s defaults). */
   lookup: service.LookupOptions
 }
@@ -95,6 +100,7 @@ function defaults(given: Partial<Setup>): Setup {
     onboard: given.onboard ?? onboard,
     offboard: given.offboard ?? offboard,
     doctor: given.doctor ?? {},
+    browser: given.browser ?? installBrowser,
     lookup: given.lookup ?? {},
   }
 }
@@ -205,6 +211,12 @@ const COMMANDS: Record<string, { about: string; flags: Record<string, Flag>; run
   start: { about: "start the office if it isn't running", flags: COMMON, run: startCommand },
   stop: { about: "stop the office; its service stays installed", flags: COMMON, run: stopCommand },
   restart: { about: "stop the office and start it again", flags: COMMON, run: restartCommand },
+  // Typed as `opencorp browser install`; the CLI hands the two words as one name.
+  "browser install": {
+    about: "download the browser the office starts for a person granted one (about 100 MB)",
+    flags: COMMON,
+    run: browserInstallCommand,
+  },
 }
 
 type Command = (args: Args, s: Setup) => Promise<number>
@@ -496,6 +508,29 @@ async function doctorCommand(args: Args, s: Setup): Promise<number> {
   const found = await checks(home(args.home, s), { hq: hqStatus, hqChecks, ...s.doctor, host: s.host, environ: s.environ })
   s.stdout.write(report(found, colour(isTTY(s.stdout), s.environ)))
   return exitCode(found)
+}
+
+async function browserInstallCommand(args: Args, s: Setup): Promise<number> {
+  const run = launch(home(args.home, s), { environ: s.environ, userHome: s.host.userHome })
+  if (!fs.existsSync(run.office)) {
+    s.stderr.write(`opencorp browser install: there's no office at ${run.home} yet; run \`opencorp init\` first\n`)
+    return 1
+  }
+  try {
+    await s.browser({
+      root: new OfficePaths(run.home).browser,
+      runtime: bunRuntime(),
+      platform: s.host.platform,
+      arch: process.arch,
+      environ: s.environ,
+      say: (line) => void s.stdout.write(`${line}\n`),
+    })
+  } catch (error) {
+    if (!(error instanceof BrowserInstallError)) throw error
+    s.stderr.write(`opencorp browser install: ${error.message}\n`)
+    return 1
+  }
+  return 0
 }
 
 /** Starts the office with `how` (`service.start` or `service.restart`) and waits for it to answer: resolves to what

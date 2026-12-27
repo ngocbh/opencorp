@@ -50,7 +50,9 @@ export interface Others {
 /** The permission of `session`'s person in `repo` for one harness thread in the session's folder: read-only, offline
  *  and with no MCP server when they have no `permissions` (or aren't in `repo`), their folders as `listedFolders`
  *  gives them, their open reads and what is hidden from them (`holdsReads`; elsewhere neither, which `note` hears), and the
- *  MCP servers they may use (`allowedMcp`: allowed in `repo` and in `others.repos`).
+ *  MCP servers they may use (`allowedMcp`: allowed in `repo` and in `others.repos`), and whether they are granted the
+ *  office's browser (`browser`: in `repo` and in `others.repos` alike, so taking it away reaches a session started
+ *  before).
  *  What others may write stays off the harness PATH: every other person's writable folders in `repo`, everyone's in
  *  `others.repos` (this person's too, since a session of theirs started there may write them), and
  *  `others.workspaces`. */
@@ -67,6 +69,7 @@ export function employeePermission(
   const system = policy?.filesystem.read === "system"
   const held = holdsReads(office.platform ?? process.platform)
   if (!held && (system || denyRead.length > 0)) note(READS_NOT_APPLIED)
+  const everywhere = [repo, ...(others.repos ?? [])]
   return {
     workspace: session.cwd,
     ...thread,
@@ -81,6 +84,7 @@ export function employeePermission(
     office: office.guards,
     othersWritable: othersWritable(repo, session.person, office.home, others),
     allowedMcp: allowedMcp(repo, others.repos ?? [], session.person),
+    ...(everywhere.every((r) => r.people.get(session.person)?.tools?.includes("browser")) ? { browser: true } : {}),
   }
 }
 

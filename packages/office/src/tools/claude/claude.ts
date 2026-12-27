@@ -20,6 +20,7 @@ import { type ChildProcess, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
+import { BROWSER_HIDDEN_TOOLS, BROWSER_SERVER, type BrowserStart, browserServer } from "../../runtime/sandbox/browser.ts"
 import { type EmployeePermission, claudeStart, mcpCwd, promptFolder } from "../../runtime/sandbox/harness_profile.ts"
 import type { AskHost } from "../../runtime/sandbox/proxy.ts"
 import { which } from "../../util/env.ts"
@@ -239,7 +240,9 @@ export function claudeArgs(
     throw new Error("a Claude Code session is either new or resumed")
   }
   const loads = mcp !== undefined && mcp.file !== null && mcp.servers.length > 0
-  const settings = loads ? allowing(start.settings, mcp.servers.map(mcpAllowRule)) : start.settings
+  const hidden = loads && mcp.servers.includes(BROWSER_SERVER) ? BROWSER_HIDDEN_TOOLS : []
+  const deny = hidden.map((tool) => `mcp__${BROWSER_SERVER}__${tool}`)
+  const settings = loads ? ruled(start.settings, { allow: mcp.servers.map(mcpAllowRule), deny }) : start.settings
   return [
     ...STREAM_ARGS,
     "--setting-sources=",
@@ -259,11 +262,18 @@ export function claudeArgs(
   ]
 }
 
-/** `settings` with `rules` added to its `permissions.allow`; `settings` itself is left as it is. */
-function allowing(settings: Record<string, unknown>, rules: readonly string[]): Record<string, unknown> {
+/** `settings` with `allow` and `deny` added to its `permissions`' lists of those names; `settings` itself is left as
+ *  it is. A deny wins over an allow. */
+function ruled(
+  settings: Record<string, unknown>,
+  rules: { allow: readonly string[]; deny: readonly string[] },
+): Record<string, unknown> {
   const permissions = isObj(settings.permissions) ? settings.permissions : {}
-  const allow = Array.isArray(permissions.allow) ? permissions.allow : []
-  return { ...settings, permissions: { ...permissions, allow: [...allow, ...rules] } }
+  const listed = (name: "allow" | "deny") => {
+    const had = Array.isArray(permissions[name]) ? permissions[name] : []
+    return rules[name].length === 0 ? {} : { [name]: [...had, ...rules[name]] }
+  }
+  return { ...settings, permissions: { ...permissions, ...listed("allow"), ...listed("deny") } }
 }
 
 /** What a session under employee permission `p` runs: `claude`, with `claudeArgs` of `claudeStart(p)` and the office's
@@ -281,8 +291,15 @@ function allowing(settings: Record<string, unknown>, rules: readonly string[]): 
  *  The MCP servers `p` allows load from the owner's `.claude.json` (`claudeJson`), each one it defines, started in
  *  the office's empty folder (`mcpCwd`, `startIn`): their definitions go in `opencorp.mcp.json` in `p.mcpHome`
  *  (`writeMcpConfig`), which the process removes once Claude Code exits too; `mcp` names it and them, and the allowed
- *  names that loaded nothing (not defined, of a kind that can't start there, or the file unread). Throws as
- *  `claudeStart` does, and when `p` allows a server but has no `mcpHome`. */
+ *  names that loaded nothing (not defined, of a kind that can't start there, or the file unread).
+ *
+ *  With `browser`, the office's browser loads too, as the server `BROWSER_SERVER`, in place of a server of the
+ *  owner's by that name: started in its own sandbox (`browserServer`), its files in `browser` in `p.mcpHome`, and what
+ *  it saves in `browser` in the start's temp folder, where the employee reads it. Its tools run unasked, but
+ *  `BROWSER_HIDDEN_TOOLS`, which the settings deny.
+ *
+ *  Throws as `claudeStart` and `browserServer` do, and when `p` allows a server, or is given a browser, but has no
+ *  `mcpHome`. */
 export function claudeSession(
   p: EmployeePermission,
   {
@@ -291,6 +308,7 @@ export function claudeSession(
     claudeJson,
     prompt,
     promptDir,
+    browser,
     ...rest
   }: {
     claude: string
@@ -298,6 +316,7 @@ export function claudeSession(
     claudeJson?: string
     prompt?: string
     promptDir: string
+    browser?: Pick<BrowserStart, "install" | "runtime" | "route">
     sessionId?: string
     resume?: string
     model?: string
@@ -312,7 +331,7 @@ export function claudeSession(
   const start = claudeStart(p)
   const asksHosts = p.asksHosts === true
   const allowed = p.allowedMcp ?? []
-  const cwd = allowed.length > 0 ? mcpCwd(p) : null
+  const cwd = allowed.length > 0 || browser !== undefined ? mcpCwd(p) : null
   const found = claudeInstructions({ configDir, workspace: p.workspace, gitRoot: p.gitRoot })
   const hosts = asksHosts ? `${ASKED_HOSTS}\n` : null
   const reads = start.commandEnv === null ? null : `${OPEN_READS}\n`
@@ -324,9 +343,16 @@ export function claudeSession(
   if (start.commandEnv !== null) env.CLAUDE_ENV_FILE = writeEnvFile(folder, start.commandEnv)
   let mcp: McpLoad & { missing: string[] } = { file: null, servers: [], missing: [] }
   if (cwd !== null) {
-    const picked = mcpServersOf(claudeJson === undefined ? null : ownerMcpServers(claudeJson), allowed, cwd)
-    const servers = Object.keys(picked.servers)
-    const file = servers.length === 0 ? null : writeMcpConfig(path.dirname(cwd), picked.servers)
+    const theirs = allowed.filter((name) => browser === undefined || name !== BROWSER_SERVER)
+    const picked = mcpServersOf(claudeJson === undefined ? null : ownerMcpServers(claudeJson), theirs, cwd)
+    const defined = { ...picked.servers }
+    if (browser !== undefined) {
+      const [dir, out] = [path.join(path.dirname(cwd), "browser"), path.join(start.env.TMPDIR!, "browser")]
+      for (const folder of [dir, out]) fs.mkdirSync(folder, { mode: 0o700 })
+      defined[BROWSER_SERVER] = browserServer({ ...browser, dir, out, ...(p.office ? { office: p.office } : {}) })
+    }
+    const servers = Object.keys(defined)
+    const file = servers.length === 0 ? null : writeMcpConfig(path.dirname(cwd), defined)
     mcp = { file, servers, missing: picked.missing }
   }
   const args = claudeArgs(start, { ...rest, instructions, asksHosts, mcp })

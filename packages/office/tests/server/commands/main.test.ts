@@ -13,6 +13,7 @@ import { loadRepo } from "../../../src/company/loader.ts"
 import { writeCompany } from "../../../src/company/template.ts"
 import * as fallback from "../../../src/runtime/service/fallback.ts"
 import type { InitOptions } from "../../../src/features/setup/init.ts"
+import { BrowserInstallError, type InstallOptions } from "../../../src/features/setup/browser.ts"
 import { launch, officeAnswers } from "../../../src/runtime/service/launch.ts"
 import { afterStop, main, type Setup } from "../../../src/server/commands/main.ts"
 import { type OnboardOptions, SET_UP, WHO } from "../../../src/features/setup/onboard.ts"
@@ -1105,3 +1106,34 @@ test("an input error after a prompt failed is not a crash", async () => {
   expect(result.stderr).toBe("opencorp offboard: no answer to 'x' (stdin closed)\n")
   expect(fs.existsSync(path.join(dir, "calls.log"))).toBe(false)
 }, 30_000)
+
+test("browser install installs into the office's browser folder, and says why when it can't", async () => {
+  const dir = fs.realpathSync(tempDir())
+  const home = path.join(dir, "home")
+  let s: ReturnType<typeof standIns> & Pick<Setup, "browser"> = { ...standIns(dir), browser: mustNotRun }
+  expect(await main(["browser install", "--home", home], s)).toBe(1)
+  expect(s.err()).toBe(`opencorp browser install: there's no office at ${home} yet; run \`opencorp init\` first\n`)
+  fs.mkdirSync(path.join(home, "office"), { recursive: true })
+  const asked: InstallOptions[] = []
+  s = {
+    ...standIns(dir),
+    browser: async (options: InstallOptions) => {
+      asked.push(options)
+      options.say("Installed.")
+    },
+  }
+  expect(await main(["browser install", "--home", home], s)).toBe(0)
+  expect(asked.map((o) => [o.root, o.platform])).toEqual([[new OfficePaths(home).browser, s.host.platform]])
+  expect(s.out()).toBe("Installed.\n")
+  s = {
+    ...standIns(dir),
+    browser: async () => {
+      throw new BrowserInstallError("the office's browser works on macOS only")
+    },
+  }
+  expect(await main(["browser install", "--home", home], s)).toBe(1)
+  expect(s.err()).toBe("opencorp browser install: the office's browser works on macOS only\n")
+  s = { ...standIns(dir), browser: mustNotRun }
+  expect(await main(["browser install", "--help"], s)).toBe(0)
+  expect(s.out()).toStartWith("usage: opencorp browser install [-h] [--home HOME]")
+})

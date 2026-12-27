@@ -37,6 +37,12 @@ export function selfBinary(): string | null {
   }
 }
 
+/** The Bun this office runs on, resolved: the compiled binary, which runs a script as Bun does with `BUN_BE_BUN=1`, or
+ *  the Bun a checkout runs the source with. */
+export function bunRuntime(): string {
+  return fs.realpathSync(process.execPath)
+}
+
 /** The folder the compiled binary's TUI loads OpenTUI's native library and assets from, `<bin>/../assets` (the same
  *  path `packages/cli/src/main.ts` gives OpenTUI); null in a checkout, where they load from node_modules. */
 export function tuiAssetRoot(): string | null {

@@ -4,6 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { selfCommand } from "@opencorp/office/platform"
+import { browser } from "../src/commands/browser"
 import { doctor } from "../src/commands/doctor"
 import { offboard } from "../src/commands/offboard"
 import { restart } from "../src/commands/restart"
@@ -169,6 +170,26 @@ test("start, stop, restart, doctor and offboard run the install with their flags
   const { commands } = await import("../src/main")
   expect(commands.restart.summary).toBe("Stop the office and start it again")
   expect(commands.stop.summary).toBe("Stop the office (its service stays installed)")
+})
+
+test("browser install runs the install by its two words; anything else is a usage error", async () => {
+  const { deps, calls } = fake(0)
+  expect(await browser(["install", "--home", "/h"], { HOME: HOME_DIR }, deps)).toBe(0)
+  expect(calls.map((call) => call.argv)).toEqual([[...selfCommand(), "install", "browser install", "--home", "/h"]])
+  const err: string[] = []
+  const error = console.error
+  console.error = (...a: unknown[]) => void err.push(a.join(" "))
+  try {
+    expect(await browser([], { HOME: HOME_DIR }, deps)).toBe(2)
+    expect(await browser(["remove"], { HOME: HOME_DIR }, deps)).toBe(2)
+  } finally {
+    console.error = error
+  }
+  expect(err).toEqual([
+    "usage: opencorp browser install [--home H]\nopencorp browser: say what to do: install",
+    "usage: opencorp browser install [--home H]\nopencorp browser: unknown action: remove",
+  ])
+  expect(calls).toHaveLength(1)
 })
 
 test("init and offboard are commands with their own summaries", async () => {

@@ -43,7 +43,9 @@ import {
   removeFolder,
   sweepTemp,
 } from "../../runtime/sandbox/harness_temp.ts"
-import type { HostAnswer } from "../../runtime/sandbox/proxy.ts"
+import { type BrowserInstall, browserInstall, reapBrowsers } from "../../runtime/sandbox/browser.ts"
+import type { HostAnswer, Lease, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
+import { bunRuntime } from "../../platform.ts"
 import { type OfficePaths as SandboxOfficePaths, UnsafeProfile, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
 import { checkFolder } from "../../runtime/sessions/folder.ts"
 import type { SessionHarness } from "../../runtime/sessions/harness.ts"
@@ -90,6 +92,8 @@ export interface ClaudeOffice {
   readonly guards: SandboxOfficePaths
   /** Asks about a host in a chat; set after these sessions, so read when one asks. */
   readonly harness: Pick<SessionHarness, "askHost"> | undefined
+  /** The office's proxy, which leases a browser's route; set after these sessions, so read when one starts. */
+  readonly proxy?: Partial<Pick<OfficeProxy, "browserLease">> | undefined
 }
 
 /** How `ClaudeSessions` runs Claude Code, how long it waits, and where its warnings go. */
@@ -116,6 +120,10 @@ export type ClaudeSessionsOptions = {
   socat?: string | null
   /** The libraries a socat loads (default `lddLibraries`); tests pass what a stand-in's would. */
   socatLibraries?: (file: string) => string[]
+  /** The installed browser, or null for none (default `browserInstall` of the office's browser folder). */
+  browser?: () => BrowserInstall | null
+  /** The Bun that runs the browser's server (default this office's, `bunRuntime`). */
+  bun?: () => string
 }
 
 /** How long an idle session keeps its Claude Code: five minutes, as the upstream TUI's sessions do. */
@@ -157,6 +165,10 @@ export class ClaudeSessions {
   readonly #platform: NodeJS.Platform
   readonly #socat: string | undefined
   readonly #libraries: ((file: string) => string[]) | undefined
+  readonly #browser: () => BrowserInstall | null
+  readonly #bun: () => string
+  /** Each live session's route for its browser. */
+  readonly #routes = new Map<string, Lease>()
   readonly #live = new Map<string, ClaudeSession>()
   /** How the owner's message continues each instrument session an office restart cut off (`resumable`). */
   readonly #resumers = new Map<string, (by: string | null) => Promise<void>>()
@@ -172,6 +184,8 @@ export class ClaudeSessions {
     this.#platform = options.platform ?? process.platform
     this.#socat = options.socat === undefined ? office.tools.socat : (options.socat ?? undefined)
     this.#libraries = options.socatLibraries
+    this.#browser = options.browser ?? (() => browserInstall(office.paths.browser))
+    this.#bun = options.bun ?? bunRuntime
     this.idleMs = options.idleMs ?? IDLE_MS
     this.closeGraceMs = options.closeGraceMs ?? CLOSE_GRACE_MS
     this.stopWaitMs = options.stopWaitMs ?? STOP_WAIT_MS
@@ -460,7 +474,10 @@ export class ClaudeSessions {
       if (prepared.programs !== null) permission.programs = prepared.programs
       permission.programReads = prepared.reads
     }
-    if ((permission.allowedMcp ?? []).length > 0) permission.mcpHome = mcpFolder(this.mcpRoot(), live.sessionId)
+    const browser = await this.#browserFor(live, permission)
+    if ((permission.allowedMcp ?? []).length > 0 || browser !== null) {
+      permission.mcpHome = mcpFolder(this.mcpRoot(), live.sessionId)
+    }
     const home = this.office.guards.home ?? os.homedir()
     const configDir = this.#environ.CLAUDE_CONFIG_DIR || path.join(home, ".claude")
     const config = claudeJson(this.#environ, home)
@@ -472,6 +489,7 @@ export class ClaudeSessions {
       prompt: live.instrument.instructions,
       // Beside its temp folder, never in it: its commands can neither read nor write this one.
       promptDir: freshFolder(root, `${live.sessionId}.prompt`),
+      ...(browser === null ? {} : { browser }),
       ...(resume ? { resume: id } : { sessionId: id }),
     })
     // Names only, each plain (`employeePermission` keeps no other): never a definition.
@@ -485,6 +503,49 @@ export class ClaudeSessions {
       )
     }
     return { ...started, env: { ...this.#env(), ...started.env } }
+  }
+
+  /** The office's browser for one start of `live`, whose employee `permission` grants one (`tools: [browser]`): the
+   *  installed browser, this office's Bun to run its server, and the session's route for it through the office proxy,
+   *  which reaches what the employee's network does (every host, or their host list) and is leased once for the
+   *  session. Null, with a log line saying why, where the session gets none: off macOS, a network that reaches
+   *  nothing, no browser installed, or no route. */
+  async #browserFor(live: ClaudeSession, permission: EmployeePermission) {
+    if (permission.browser !== true) return null
+    const none = (why: string) => {
+      this.log(`claude session ${live.sessionId}: @${live.person} is granted browser but gets none: ${why}`)
+      return null
+    }
+    if (this.#platform !== "darwin") return none("it works on macOS only")
+    const { network } = permission
+    if (network === false) return none("their network reaches nothing")
+    const lease = this.office.proxy?.browserLease
+    if (lease === undefined) return none("the office proxy isn't running")
+    const install = this.#browser()
+    if (install === null) return none(`no browser is installed in ${this.office.paths.browser}; run \`opencorp browser install\``)
+    // One the session already holds was killed with its Claude Code: nothing of it may outlive this start.
+    this.#reap(live.sessionId)
+    let held = this.#routes.get(live.sessionId)
+    if (held === undefined) {
+      held = lease.call(this.office.proxy, live.sessionId, network === true ? null : network)
+      this.#routes.set(live.sessionId, held)
+    }
+    try {
+      return { install, runtime: this.#bun(), route: await held.route() }
+    } catch (error) {
+      return none(`the office proxy gave it no route (${nameOf(error)})`)
+    }
+  }
+
+  /** Kills the Chromium the browser of session `id` left running, if its server didn't close it. */
+  #reap(id: string): void {
+    const ps = this.office.tools.ps
+    if (ps === undefined) return
+    try {
+      reapBrowsers(path.join(fs.realpathSync(this.mcpRoot()), id), ps)
+    } catch (error) {
+      this.log(`claude session ${id}: its browser wasn't looked for (${nameOf(error)})`)
+    }
   }
 
   /** A Claude Code for `live`, not started yet, running `command` in its folder, recorded for the start-up reaper once
@@ -521,9 +582,16 @@ export class ClaudeSessions {
     return (await this.office.harness?.askHost?.(live.chat, host, { signal, waitMs: CLAUDE_HOST_WAIT_MS })) ?? "unasked"
   }
 
-  /** Drops `live` once it finished, and its temp, programs, instructions and MCP folders. */
+  /** Drops `live` once it finished, and its temp, programs, instructions and MCP folders; its browser's route ends,
+   *  and a Chromium its browser left running is killed. */
   dropped(live: ClaudeSession): void {
     if (this.#live.get(live.sessionId) === live) this.#live.delete(live.sessionId)
+    const route = this.#routes.get(live.sessionId)
+    if (route !== undefined) {
+      this.#routes.delete(live.sessionId)
+      void route.release().catch(() => {})
+      this.#reap(live.sessionId)
+    }
     try {
       removeFolder(this.root(), live.sessionId)
       removeFolder(this.root(), `${live.sessionId}.bin`)
@@ -552,6 +620,13 @@ export class ClaudeSessions {
     const ours = (folder: string) => {
       const name = folder.replace(/\.(bin|prompt)$/, "")
       return !this.#live.has(name) && this.store.getSession(name) !== undefined
+    }
+    const ps = this.office.tools.ps
+    try {
+      // Before their folders go: the Chromium of a session whose Claude Code the last office didn't close.
+      if (ps !== undefined) reapBrowsers(fs.realpathSync(this.mcpRoot()), ps, (folder) => this.#live.has(folder))
+    } catch (error) {
+      this.log(`claude: the browsers an earlier run left weren't looked for (${nameOf(error)})`)
     }
     for (const [what, root] of [
       ["temp", () => this.root()],

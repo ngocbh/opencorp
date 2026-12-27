@@ -53,6 +53,11 @@ export const commands: Record<string, { args?: string; summary: string; load: ()
   stop: { summary: "Stop the office (its service stays installed)", load: () => import("./commands/stop") },
   restart: { summary: "Stop the office and start it again", load: () => import("./commands/restart") },
   doctor: { summary: "Check the office, its socket, the sandbox and Codex", load: () => import("./commands/doctor") },
+  browser: {
+    args: "install",
+    summary: "Download the browser a person granted one uses (once, about 100 MB)",
+    load: () => import("./commands/browser"),
+  },
 }
 
 const DEFAULT = "tui"
@@ -82,7 +87,7 @@ function help() {
     "",
     "Environment:",
     "  OPENCORP_HOME  the office home every command uses (default ~/.opencorp); init, onboard, offboard, start,",
-    "                 stop, restart and doctor also take --home",
+    "                 stop, restart, doctor and browser install also take --home",
   ].join("\n")
 }
 
