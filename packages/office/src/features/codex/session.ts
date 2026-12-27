@@ -535,8 +535,16 @@ export class CodexSession {
       const prepared = await this.owner.prepare(this)
       proc = await this.owner.launch(this, prepared)
       const id = `opencorp-${this.sessionId}`
-      const loaded = await employeeLoad(proc.rpc!, prepared.permission, id, prepared.install)
-      servers = Object.keys((loaded.config as { mcp_servers?: Record<string, unknown> }).mcp_servers ?? {})
+      const person = this.store.getSession(this.sessionId)!.person
+      const loaded = await employeeLoad(proc.rpc!, prepared.permission, id, prepared.install, {
+        ...(prepared.browser === null ? {} : { browser: prepared.browser }),
+        noBrowser: (why) =>
+          this.owner.log(`codex session ${this.sessionId}: @${person} is granted browser but gets none: ${why}`),
+      })
+      // The owner's servers the override names. The office's browser is no server of theirs: one they add by its
+      // name later is refused as any they add.
+      const named = (loaded.config as { mcp_servers?: Record<string, { command?: unknown }> }).mcp_servers ?? {}
+      servers = Object.keys(named).filter((name) => named[name]!.command === undefined)
       allowed = prepared.permission.allowedMcp ?? []
       filtered = codexFiltered(prepared.permission)
       const params =
