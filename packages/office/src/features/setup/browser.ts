@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
-import { PLAYWRIGHT_VERSION, browserInstall, headlessShell } from "../../runtime/sandbox/browser.ts"
+import { PLAYWRIGHT_VERSION, browserInstall, headlessShell, missingLibraries } from "../../runtime/sandbox/browser.ts"
 import { privateDir } from "../../runtime/sandbox/harness_temp.ts"
 import { type Completed, runCommand } from "../../runtime/service/launch.ts"
 import { CHECKOUT_FLAGS } from "../../platform.ts"
@@ -117,18 +117,6 @@ async function checkLibraries(options: InstallOptions): Promise<void> {
     `the browser is in ${options.root}, but Chromium needs system libraries this machine lacks: ${missing.join(", ")}.`
     + " Install the packages that hold them, then run `opencorp browser install` again",
   )
-}
-
-/** The shared libraries `ldd` finds none of for the program at `file`, by name; none where `ldd` can't say. */
-export async function missingLibraries(file: string): Promise<string[]> {
-  let listed: Completed
-  try {
-    listed = await runCommand(["/usr/bin/ldd", file], { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } })
-  } catch {
-    return []
-  }
-  const names = listed.stdout.split("\n").flatMap((line) => /^\s*(\S+) => not found/.exec(line)?.[1] ?? [])
-  return [...new Set(names)]
 }
 
 /** Fetches the pinned package, checks its hash, and unpacks it as `<root>/node_modules/playwright-core`, in place of

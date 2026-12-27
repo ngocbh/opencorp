@@ -3,7 +3,9 @@ import path from "node:path"
 import type { Message } from "@opencorp/protocol"
 import { HarnessError, notWaiting, runState, writeState } from "../../runtime/sessions/state.ts"
 import { type SessionRecord, type Store, newId } from "../../runtime/store/store.ts"
+import { BROWSER_SERVER } from "../../runtime/sandbox/browser.ts"
 import { codexFiltered } from "../../runtime/sandbox/harness_profile.ts"
+import { browserNote } from "../../runtime/sandbox/session_browsers.ts"
 import { UnsafeProfile, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
 import { type CodexProcess, CodexStartError } from "../../tools/codex/codex.ts"
 import { RpcClosed, RpcError, nameOf } from "../../tools/codex/rpc.ts"
@@ -547,8 +549,12 @@ export class CodexSession {
       servers = Object.keys(named).filter((name) => named[name]!.command === undefined)
       allowed = prepared.permission.allowedMcp ?? []
       filtered = codexFiltered(prepared.permission)
-      const params =
-        this.instrument === null ? loaded : { ...loaded, developerInstructions: this.instrument.instructions }
+      const { network } = prepared.permission
+      // With the office's browser in the thread, what it reaches, since a refused host shows it only a connection
+      // error.
+      const note = named[BROWSER_SERVER]?.command === undefined || network === false ? null : browserNote(person, network)
+      const told = [...(this.instrument === null ? [] : [this.instrument.instructions]), ...(note === null ? [] : [note])]
+      const params = told.length === 0 ? loaded : { ...loaded, developerInstructions: told.join("\n\n") }
       // The office never reads past turns, so a resume needn't send them.
       result = (await (resume
         ? proc.rpc!.request("thread/resume", { threadId: this.threadId, excludeTurns: true, ...params })

@@ -3,7 +3,8 @@
  *  each have one of these. */
 import fs from "node:fs"
 import path from "node:path"
-import { type BrowserInstall, type BrowserStart, reapBrowsers } from "./browser.ts"
+import { type HostGrant, showRule } from "../../util/hosts.ts"
+import { BROWSER_SERVER, type BrowserInstall, type BrowserStart, reapBrowsers } from "./browser.ts"
 import type { EmployeePermission } from "./harness_profile.ts"
 import type { Lease, OfficeProxy } from "./proxy.ts"
 
@@ -30,6 +31,32 @@ export interface SessionBrowsersOptions {
 
 /** What one start of a session's browser server is given, besides its folders. */
 export type SessionBrowser = Pick<BrowserStart, "install" | "runtime" | "route" | "platform">
+
+/** The most of a host list a note names. */
+const HOSTS_SHOWN = 20
+
+/** What a harness is told of its session's browser, for `person` whose network is `network`: that it starts empty,
+ *  what it reaches, and that a page on any other host fails with a connection error that is the office's refusal,
+ *  with the setting the owner changes. Chromium shows only a tunnel error for a refused HTTPS host, so nothing in a
+ *  tool's result says why. */
+export function browserNote(person: string, network: true | HostGrant): string {
+  const tools = `You have a browser: the ${BROWSER_SERVER} tools. It starts empty each time and is signed in nowhere.`
+  if (network === true) {
+    return `${tools} It reaches every host but the office's own ports on this machine, and opens no file:// address.`
+  }
+  const rules = network.rules.map(showRule)
+  const more = rules.length - HOSTS_SHOWN
+  const listed = rules.slice(0, HOSTS_SHOWN).join(", ") + (more > 0 ? ` and ${more} more` : "")
+  const local = "apps on this machine's localhost"
+  const reaches = [...(rules.length > 0 ? [listed] : []), ...(network.localhost ? [local] : [])].join(", and ")
+  return [
+    tools,
+    `It reaches only what @${person}'s host list does: ${reaches}. It opens no file:// address.`,
+    "A page on any other host fails with a connection error such as net::ERR_TUNNEL_CONNECTION_FAILED: that is the",
+    "office refusing the host, not an outage, so don't retry it.",
+    `The owner can add hosts under permissions.network.hosts in people/${person}/person.yaml, for new chats.`,
+  ].join(" ")
+}
 
 export class SessionBrowsers {
   readonly #o: SessionBrowsersOptions

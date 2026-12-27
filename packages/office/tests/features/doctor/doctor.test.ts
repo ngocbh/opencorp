@@ -13,6 +13,7 @@ import { Identity, IdentityUnreadable, identityPath, readIdentity, writeIdentity
 import { newToken } from "../../../src/runtime/auth/tokens.ts"
 import { writeCompany } from "../../../src/company/template.ts"
 import { logLine } from "../../../src/server/http.ts"
+import type { BrowserCheckOptions, browserCheck } from "../../../src/features/doctor/browser.ts"
 import * as doctor from "../../../src/features/doctor/doctor.ts"
 import type { Check } from "../../../src/features/doctor/doctor.ts"
 import { Launch, launch } from "../../../src/runtime/service/launch.ts"
@@ -129,6 +130,7 @@ function runChecks(
     legacyTiocsti,
     shellMemory,
     reads = async () => null,
+    browser,
   }: {
     runner?: Runner
     answers?: boolean
@@ -145,6 +147,7 @@ function runChecks(
     legacyTiocsti?: () => string | null
     shellMemory?: () => Promise<string | null>
     reads?: (from: HiddenFrom) => Promise<string | null>
+    browser?: typeof browserCheck
   } = {},
 ): Promise<Check[]> {
   const host = makeHost(dir, runner, { answers: async () => answers, locked, platform })
@@ -167,6 +170,7 @@ function runChecks(
     ...(seccompProblem ? { seccompProblem } : {}),
     ...(legacyTiocsti ? { legacyTiocsti } : {}),
     ...(shellMemory ? { shellMemory } : {}),
+    ...(browser ? { browser } : {}),
   })
 }
 
@@ -1939,6 +1943,31 @@ test("doctor on Linux reads the employees' host lists and the office's PATH for 
   expect(await line()).toMatchObject({ status: "fail", detail: expect.stringContaining("needs ip,") })
   write(true)
   expect(await line()).toBeUndefined()
+})
+
+test("doctor's browser line is the browser check's, asked about the company with the office's browser folder and PATH", async () => {
+  const dir = tempDir()
+  const paths = await onboarded(dir)
+  const bin = path.join(dir, "bin")
+  fs.mkdirSync(bin)
+  fs.writeFileSync(path.join(bin, "socat"), "#!/bin/sh\n", { mode: 0o755 })
+  fs.mkdirSync(path.join(paths.company, "people/minh"), { recursive: true })
+  const granted = person("minh", { tools: ["yian", "claude", "browser"], permissions: { network: true } })
+  fs.writeFileSync(path.join(paths.company, "people/minh/person.yaml"), writeYaml(granted))
+  const asked: [string[], BrowserCheckOptions][] = []
+  const browser: typeof browserCheck = async (repo, options) => {
+    asked.push([[...repo.people].filter(([, p]) => p.tools.includes("browser")).map(([handle]) => handle), options])
+    return { name: "browser", status: "warn", detail: "the stand-in's line" }
+  }
+  const found = byName(await runChecks(dir, paths, { platform: "linux", environ: { PATH: bin }, ptraceScope: () => "1\n", browser }))
+  expect(found.browser).toEqual({ name: "browser", status: "warn", detail: "the stand-in's line" })
+  expect(asked).toHaveLength(1)
+  expect(asked[0]![0]).toEqual(["minh"])
+  expect(asked[0]![1]).toMatchObject({ platform: "linux", arch: process.arch, root: paths.browser })
+  expect(asked[0]![1].tools.socat).toBe(path.join(bin, "socat"))
+  // A check that has nothing to say adds no line.
+  const none = byName(await runChecks(dir, paths, { browser: async () => null }))
+  expect(none.browser).toBeUndefined()
 })
 
 test("doctor's reads line reports the probe on macOS and Linux, and elsewhere says which settings do nothing", () => {

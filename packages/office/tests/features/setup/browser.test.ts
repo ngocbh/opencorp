@@ -5,13 +5,8 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
-import {
-  BrowserInstallError,
-  type InstallOptions,
-  installBrowser,
-  missingLibraries,
-} from "../../../src/features/setup/browser.ts"
-import { PLAYWRIGHT_VERSION, browserInstall } from "../../../src/runtime/sandbox/browser.ts"
+import { BrowserInstallError, type InstallOptions, installBrowser } from "../../../src/features/setup/browser.ts"
+import { PLAYWRIGHT_VERSION, browserInstall, missingLibraries } from "../../../src/runtime/sandbox/browser.ts"
 import { tempDir } from "../../helpers.ts"
 
 /** A `playwright-core` tarball as npm serves one (`package/…`), of `version`, naming build `1217`; and its hash. */
