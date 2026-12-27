@@ -247,6 +247,19 @@ test("with no permissions the folder is read-only and offline, and a path that i
   }
 })
 
+test("a person granted browser has it in their permission, unless the company at head took it away", () => {
+  const { home, officeHome, ws, tmp, fence, notes } = layout()
+  const company = (tools: string[]) =>
+    loadRepo(makeCompany({ "people/minh/person.yaml": { ...minh({ filesystem: {} }), tools } }))
+  const of = (repo: ReturnType<typeof loadRepo>, head: ReturnType<typeof loadRepo>) =>
+    employeePermission(repo, { person: "minh", cwd: ws }, { gitRoot: ws, tmpdir: tmp, fence },
+      { home, officeHome, guards: { home } }, (line) => notes.push(line), { repos: [head] }).browser === true
+  const [granted, plain] = [company(["yian", "claude", "browser"]), company(["yian", "claude"])]
+  expect(of(granted, granted)).toBe(true)
+  expect(of(granted, plain)).toBe(false)
+  expect(of(plain, granted)).toBe(false)
+})
+
 test("a person's open reads and the company's and their own deny_read reach their harness on macOS and Linux, and elsewhere the log says so", () => {
   const { home, officeHome, ws, tmp, fence, notes } = layout()
   const files = {

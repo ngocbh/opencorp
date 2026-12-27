@@ -14,10 +14,11 @@ import {
   PLAYWRIGHT_VERSION,
   browserInstall,
   browserServer,
+  reapBrowsers,
 } from "../../../src/runtime/sandbox/browser.ts"
 import { OfficeProxy, type Route } from "../../../src/runtime/sandbox/proxy.ts"
 import { parseGrant } from "../../../src/util/hosts.ts"
-import { tempDir } from "../../helpers.ts"
+import { tempDir, waitFor } from "../../helpers.ts"
 
 const stops: (() => Promise<void> | void)[] = []
 afterEach(async () => {
@@ -142,6 +143,26 @@ test("a start refuses a private folder it was started in before", () => {
   const { dir, out } = folders()
   browserServer({ dir, out, install, runtime: process.execPath, route: ROUTE })
   expect(() => browserServer({ dir, out, install, runtime: process.execPath, route: ROUTE })).toThrow("EEXIST")
+})
+
+test("reaping kills the processes whose profile folder lies in the office's folder, but a spared session's", async () => {
+  const under = fs.realpathSync(tempDir())
+  const ps = ["/bin/ps", "/usr/bin/ps"].find((file) => fs.existsSync(file))!
+  const stay = (flag: string) => {
+    const child = spawn("/bin/sh", ["-c", "while :; do sleep 1; done", "sh", flag], { stdio: "ignore" })
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()))
+    stops.push(() => void child.kill("SIGKILL"))
+    return { pid: child.pid!, exited }
+  }
+  const left = stay(`--user-data-dir=${under}/s1/browser/tmp/profile-1`)
+  const spared = stay(`--user-data-dir=${under}/s2/browser/tmp/profile-2`)
+  const elsewhere = stay(`--user-data-dir=${under}-other/s1/browser/tmp/profile-3`)
+  await waitFor(() => (reapBrowsers(under, ps, (folder) => folder === "s2").length > 0 ? true : undefined), { what: "ps to list it" })
+  await left.exited
+  expect(reapBrowsers(under, ps, (folder) => folder === "s2")).toEqual([])
+  expect(reapBrowsers(path.join(under, "s2"), ps)).toEqual([spared.pid])
+  for (const pid of [elsewhere.pid]) expect(() => process.kill(pid, 0)).not.toThrow()
+  expect(reapBrowsers(under, "ps")).toEqual([])
 })
 
 /** This Mac's Playwright, as the web app's tests install it: the package the repo pins and the owner's build cache;

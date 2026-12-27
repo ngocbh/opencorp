@@ -61,6 +61,8 @@ export interface EmployeePermission {
   /** The owner's MCP servers the person may use, by name (`permissions.mcp_servers`, plain names only): each runs
    *  as the owner, outside this permission. Every other server stays off. */
   allowedMcp?: readonly string[]
+  /** Whether the person is granted the office's browser (`tools: [browser]`). */
+  browser?: boolean
   /** The owner's home and `<OPENCORP_HOME>`, denied by name except where a listed folder covers them. */
   home: string
   officeHome: string

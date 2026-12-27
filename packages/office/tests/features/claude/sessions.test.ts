@@ -11,7 +11,9 @@ import type { Image } from "../../../src/runtime/sessions/attachments.ts"
 import type { SessionHarness } from "../../../src/runtime/sessions/harness.ts"
 import type { FakeClaudeScript } from "../../../src/testing/fake_claude.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
-import type { HostAnswer, HostWait } from "../../../src/runtime/sandbox/proxy.ts"
+import { PLAYWRIGHT_VERSION, browserInstall } from "../../../src/runtime/sandbox/browser.ts"
+import type { HostAnswer, HostWait, Lease, Route } from "../../../src/runtime/sandbox/proxy.ts"
+import type { HostGrant } from "../../../src/util/hosts.ts"
 import { ASKED_HOSTS, ClaudeProcess, PLAIN_COMMANDS } from "../../../src/tools/claude/claude.ts"
 import { CLAUDE, readClaudeRecord } from "../../../src/tools/claude/instrument.ts"
 import { HarnessRecord } from "../../../src/tools/harness/record.ts"
@@ -190,6 +192,112 @@ test("an employee allowed an MCP server gets only its definition, in a 0600 file
     expect(output, token).not.toContain(token)
     expect(h.lines.join("\n"), token).not.toContain(token)
   }
+})
+
+/** A browser install in a temp folder: a `playwright-core` at the pinned version, and the headless shell it names. */
+function browserIn() {
+  const root = fs.realpathSync(tempDir())
+  const pw = path.join(root, "node_modules", "playwright-core")
+  fs.mkdirSync(pw, { recursive: true })
+  fs.writeFileSync(path.join(pw, "package.json"), JSON.stringify({ version: PLAYWRIGHT_VERSION }))
+  fs.writeFileSync(path.join(pw, "browsers.json"), JSON.stringify({ browsers: [{ name: "chromium-headless-shell", revision: "7" }] }))
+  const build = path.join(root, "builds", "chromium_headless_shell-7", "chrome-headless-shell-mac-arm64")
+  fs.mkdirSync(build, { recursive: true })
+  fs.writeFileSync(path.join(build, "chrome-headless-shell"), "")
+  return browserInstall(root, "arm64")!
+}
+
+/** A stand-in for the office proxy's browser routes: `leased` gets each lease's session and grant, `released` each
+ *  release. */
+function browserProxy() {
+  const leased: [string, HostGrant | null][] = []
+  const released: string[] = []
+  const route: Route = { session: "browser", token: "the-route-token", port: 41234, join: null }
+  const browserLease = (session: string, grant: HostGrant | null): Lease => {
+    leased.push([session, grant])
+    return {
+      route: async () => route,
+      onBlocked: () => () => {},
+      hangUps: async () => {},
+      release: async () => void released.push(session),
+    }
+  }
+  return { proxy: { browserLease }, leased, released }
+}
+
+test("an employee granted browser gets the office's browser server on macOS, sandboxed, on a route leased once for the session and ended with it; its token is in no argument, log or environment", async () => {
+  const policy = { filesystem: { write: "workspace" }, network: { hosts: ["example.com"], localhost: true } }
+  const minh = person("minh", { tools: ["yian", "claude", "browser"], permissions: policy })
+  const install = browserIn()
+  const h = makeClaude({
+    files: { "people/minh/person.yaml": minh },
+    platform: "darwin",
+    idleMs: 300,
+    browser: () => install,
+    bun: () => process.execPath,
+    script: { mcp_tools: { browser: ["browser_navigate", "browser_run_code"] }, turns: [[{ say: "Ready." }], [{ say: "Again." }]] },
+  })
+  const { proxy, leased, released } = browserProxy()
+  Object.assign(h.office, { proxy })
+  const { heard, id } = await started(h)
+  const folder = path.join(h.office.paths.mcp, "claude", id)
+  const [start] = starts(h)
+  expect(Object.keys(start!.mcp![0]!.servers)).toEqual(["browser"])
+  const server = start!.mcp![0]!.servers.browser as { command: string; args: string[] }
+  expect(server.args).toEqual(expect.arrayContaining(["/usr/bin/sandbox-exec", path.join(folder, "browser", "profile.sb")]))
+  expect(leased.map(([session, grant]) => [session, grant?.localhost])).toEqual([[id, true]])
+  const { allow, deny } = start!.flags!.settings.permissions
+  expect(allow).toEqual(["mcp__browser__*"])
+  expect(deny).toEqual(expect.arrayContaining(["mcp__browser__browser_run_code", "mcp__browser__browser_file_upload"]))
+  expect(start!.flags!.settings.sandbox.filesystem.denyRead).toContain(folder)
+  const config = JSON.parse(fs.readFileSync(path.join(folder, "browser", "config.json"), "utf8"))
+  expect(config.browser.launchOptions.proxy.password).toBe("the-route-token")
+  expect(config.outputDir).toBe(path.join(start!.env!.TMPDIR!, "browser"))
+  expect(start!.argv!.join("\n") + JSON.stringify(start!.env)).not.toContain("the-route-token")
+
+  // A second start of its Claude Code, after the idle stop, is on the same lease.
+  await h.sessions.prompt(id, "Open the app.", { by: "minh" })
+  await waitFor(() => heard.said().includes("Ready.") && status(h, id) === "idle", { what: "the turn" })
+  const proc = h.sessions.get(id)!.proc!
+  await waitFor(() => !proc.alive, { what: "the idle stop" })
+  await h.sessions.prompt(id, "Again.", { by: "minh" })
+  await waitFor(() => heard.said().includes("Again.") && status(h, id) === "idle", { what: "the second turn" })
+  expect(starts(h).length).toBe(2)
+  expect(leased.length).toBe(1)
+  expect(released).toEqual([])
+  await h.sessions.end(id)
+  expect(released).toEqual([id])
+  expect(fs.existsSync(folder)).toBe(false)
+  expect(h.lines.join("\n")).not.toContain("the-route-token")
+  expect(h.lines).toEqual([])
+})
+
+test("an employee granted browser gets none, and the log says why, off macOS, with a network that reaches nothing, with no browser installed, or with no office proxy", async () => {
+  const granted = (network: unknown) =>
+    person("minh", { tools: ["yian", "claude", "browser"], permissions: { filesystem: { write: "workspace" }, network } })
+  const reaches = { hosts: ["example.com"] }
+  const install = browserIn()
+  const cases: [string, Parameters<typeof makeClaude>[0], boolean][] = [
+    ["it works on macOS only", { files: { "people/minh/person.yaml": granted(reaches) }, platform: "linux", socatLibraries: () => [], browser: () => install }, true],
+    ["their network reaches nothing", { files: { "people/minh/person.yaml": granted(false) }, platform: "darwin", browser: () => install }, true],
+    ["the office proxy isn't running", { files: { "people/minh/person.yaml": granted(reaches) }, platform: "darwin", browser: () => install }, false],
+  ]
+  for (const [why, options, withProxy] of cases) {
+    const h = makeClaude(options)
+    const { proxy, leased } = browserProxy()
+    if (withProxy) Object.assign(h.office, { proxy })
+    const { id } = await started(h)
+    expect(starts(h)[0]!.mcp ?? []).toEqual([])
+    expect(leased).toEqual([])
+    expect(h.lines).toEqual([`claude session ${id}: @minh is granted browser but gets none: ${why}`])
+    await h.sessions.end(id)
+  }
+  const h = makeClaude({ files: { "people/minh/person.yaml": granted(reaches) }, platform: "darwin" })
+  Object.assign(h.office, { proxy: browserProxy().proxy })
+  const { id } = await started(h)
+  expect(h.lines).toEqual([
+    `claude session ${id}: @minh is granted browser but gets none: no browser is installed in ${h.office.paths.browser}`,
+  ])
 })
 
 test("each message goes inside its author's label as next, and a message mid-turn joins the turn", async () => {

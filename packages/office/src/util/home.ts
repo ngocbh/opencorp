@@ -20,6 +20,8 @@ export class OfficePaths {
   readonly secrets: string
   /** The harnesses' MCP folders: a folder per session for the MCP servers its employee may use. */
   readonly mcp: string
+  /** The browser the office starts for a person granted one: its `playwright-core` and Chromium build. */
+  readonly browser: string
 
   constructor(home: string) {
     this.home = home
@@ -36,6 +38,7 @@ export class OfficePaths {
     this.memory = path.join(this.office, "memory")
     this.secrets = path.join(this.office, "secrets")
     this.mcp = path.join(this.office, "mcp")
+    this.browser = path.join(this.office, "browser")
   }
 
   /** HQ's unix socket, in the office dir. */

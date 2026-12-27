@@ -10,6 +10,7 @@
  *  Playwright talks to Chromium over a loopback TCP port it picks, so the profile opens loopback TCP. A page still
  *  loads loopback through the proxy, as it loads every host; only code that took over a Chromium process could dial a
  *  loopback port itself. UDP stays shut, which is what holds WebRTC. */
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { parseGrant } from "../../util/hosts.ts"
@@ -189,4 +190,41 @@ function write(dir: string, name: string, text: string): string {
     fs.closeSync(fd)
   }
   return file
+}
+
+/** Kills the Chromium a browser left running: each process whose profile folder (`--user-data-dir`) lies in
+ *  `<under>/<folder>/…`, for every `folder` but those `spare` names, and returns their pids. Playwright starts
+ *  Chromium in a process group of its own and closes it when the server ends in order, so one is left only when the
+ *  server was killed. `under` is a private folder of the office's, so no other program's profile is there. `ps` is an
+ *  absolute path; with none, or when it fails, nothing is killed. */
+export function reapBrowsers(under: string, ps: string, spare: (folder: string) => boolean = () => false): number[] {
+  if (!path.isAbsolute(ps)) return []
+  let out: string
+  try {
+    out = execFileSync(ps, ["-ww", "-A", "-o", "pid=,args="], {
+      env: { LC_ALL: "C.UTF-8" },
+      stdio: ["ignore", "pipe", "ignore"],
+      encoding: "utf8",
+      timeout: 5000,
+      maxBuffer: 64 * 1024 * 1024,
+    })
+  } catch {
+    return []
+  }
+  const flag = `--user-data-dir=${under.endsWith("/") ? under : `${under}/`}`
+  const killed: number[] = []
+  for (const line of out.split("\n")) {
+    const at = line.indexOf(flag)
+    const pid = Number(/^\s*(\d+)\s/.exec(line)?.[1])
+    if (at === -1 || !Number.isInteger(pid) || pid <= 1 || pid === process.pid) continue
+    const folder = line.slice(at + flag.length).split(/[/\s]/)[0]!
+    if (folder === "" || spare(folder)) continue
+    try {
+      process.kill(pid, "SIGKILL")
+      killed.push(pid)
+    } catch {
+      // Gone since ps listed it.
+    }
+  }
+  return killed
 }
