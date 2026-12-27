@@ -1074,3 +1074,9 @@ test("a hire's name and title are trimmed and keep Unicode", () => {
   expect(codes("a".repeat(100), "x".repeat(200))).toEqual([])
   expect(codes("a".repeat(101), "x".repeat(201))).toEqual([["too_big", ["name"]], ["too_big", ["title"]]])
 })
+
+test("a person's tools may list browser, beside the harnesses and github", () => {
+  const data = load(FIXTURES, "Person") as object
+  expect(Schemas.Person.parse({ ...data, tools: ["claude", "browser"] }).tools).toEqual(["claude", "browser"])
+  expect(Schemas.Person.safeParse({ ...data, tools: ["chrome"] }).success).toBe(false)
+})

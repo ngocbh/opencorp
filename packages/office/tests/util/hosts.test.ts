@@ -3,6 +3,7 @@ import { expect, test } from "bun:test"
 import {
   codexDomains,
   decide,
+  decideBrowser,
   isLocalAddress,
   isLocalRule,
   loopbackPorts,
@@ -258,4 +259,28 @@ test.each([
   "", ".", "a..com", "a.com\0.github.com", "a.com\n[approved]", "a b.com", "пример.рф", "a.com:443", "*.example.com",
 ])("no one is asked about an address, a bare or local name, or what isn't a name [%j]", (host) => {
   expect(publicName(host)).toBeNull()
+})
+
+test("a browser reaches all of loopback with localhost: true, and otherwise what the list names", () => {
+  const { grant } = parseGrant({ hosts: ["example.com"], localhost: true })
+  expect(decideBrowser(grant, "localhost", 3000)).toEqual({ kind: "dial", address: "127.0.0.1" })
+  expect(decideBrowser(grant, "127.0.0.2", 80)).toEqual({ kind: "dial", address: "127.0.0.2" })
+  expect(decideBrowser(grant, "[::1]", 5173)).toEqual({ kind: "dial", address: "::1" })
+  expect(decideBrowser(grant, "example.com", 443)).toEqual({ kind: "resolve", name: "example.com" })
+  expect(decideBrowser(grant, "other.com", 443).kind).toBe("refuse")
+  expect(decideBrowser(grant, "10.0.0.5", 80).kind).toBe("refuse")
+  const closed = parseGrant({ hosts: ["example.com", "127.0.0.1:5432"], localhost: false }).grant
+  expect(decideBrowser(closed, "localhost", 3000)).toEqual({
+    kind: "refuse", target: "127.0.0.1:3000", why: "127.0.0.1:3000 is not on the host list",
+  })
+  expect(decideBrowser(closed, "localhost", 5432)).toEqual({ kind: "dial", address: "127.0.0.1" })
+})
+
+test("a browser with every host reaches any name at whatever it resolves to, and any address", () => {
+  expect(decideBrowser(null, "Other.com.", 443)).toEqual({ kind: "resolve", name: "other.com", every: true })
+  expect(decideBrowser(null, "10.0.0.5", 80)).toEqual({ kind: "dial", address: "10.0.0.5" })
+  expect(decideBrowser(null, "localhost", 3000)).toEqual({ kind: "dial", address: "127.0.0.1" })
+  expect(decideBrowser(null, "evil.com\0.x", 443)).toEqual({
+    kind: "refuse", target: null, why: "the request names no valid host",
+  })
 })

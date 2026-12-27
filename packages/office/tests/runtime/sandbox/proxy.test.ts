@@ -31,7 +31,7 @@ async function origin(): Promise<{ port: number; requests: string[] }> {
 }
 
 /** A proxy whose names resolve by `names` (else to nothing), its dials to `PUBLIC` sent to 127.0.0.1. */
-function proxy(names: Record<string, string[]> = {}) {
+function proxy(names: Record<string, string[]> = {}, closed: () => readonly number[] = () => []) {
   const dialed: string[] = []
   const looked: string[] = []
   const p = new OfficeProxy({
@@ -47,6 +47,7 @@ function proxy(names: Record<string, string[]> = {}) {
       dialed.push(`${address}:${port}`)
       return net.connect({ host: address === PUBLIC ? "127.0.0.1" : address, port })
     },
+    closed,
     log: () => {},
   })
   stops.push(() => p.stop())
@@ -614,4 +615,54 @@ test("a client that hangs up, or whose route ends, stops waiting for its answer,
   for (let i = 0; i < 3; i++) answer("unanswered")
   await waitFor(() => blocked.length === 3, { what: "the refusals" })
   expect(blocked).toEqual(Array(3).fill({ target: "a.example.com:443", reason: "unanswered" }))
+})
+
+test("a browser's route reaches any loopback port with localhost: true, where a terminal's reaches only the listed", async () => {
+  const server = await origin()
+  const { proxy: p } = proxy()
+  const local = parseGrant({ hosts: ["a.example.com"], localhost: true }).grant
+  const browser = await p.browserLease("s1", local).route()
+  for (const host of ["127.0.0.1", "localhost"])
+    expect(await connectAndGet(browser, `${host}:${server.port}`, "/app")).toEndWith("hello from /app")
+  expect(await connectAndGet(browser, "github.com:443")).toContain("github.com:443 is not on the host list")
+  const terminal = await p.lease("s1", local).route()
+  expect(await connectAndGet(terminal, `127.0.0.1:${server.port}`)).toStartWith("HTTP/1.1 403")
+  const none = await p.browserLease("s2", grant("a.example.com")).route()
+  expect(await connectAndGet(none, `127.0.0.1:${server.port}`)).toStartWith("HTTP/1.1 403")
+})
+
+test("a browser's route refuses the office's own ports on this machine, by address or by a name that resolves here", async () => {
+  const hq = await origin()
+  const app = await origin()
+  const { proxy: p, dialed } = proxy({ "rebind.example.com": ["127.0.0.1"] }, () => [hq.port])
+  const blocked: Blocked[] = []
+  for (const reach of [parseGrant({ hosts: [], localhost: true }).grant, null]) {
+    const lease = p.browserLease("s1", reach)
+    lease.onBlocked((b) => blocked.push(b))
+    const route = await lease.route()
+    for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
+      const reply = await connectAndGet(route, `${host}:${hq.port}`)
+      expect(reply).toStartWith("HTTP/1.1 403")
+      expect(reply).toContain(`:${hq.port} is the office's own port`)
+    }
+    expect(await connectAndGet(route, `127.0.0.1:${app.port}`, "/app")).toEndWith("hello from /app")
+    await lease.release()
+  }
+  const route = await p.browserLease("s2", null).route()
+  expect(await connectAndGet(route, `rebind.example.com:${hq.port}`)).toStartWith("HTTP/1.1 403")
+  expect(await connectAndGet(route, `rebind.example.com:${app.port}`, "/app")).toEndWith("hello from /app")
+  expect(dialed).not.toContain(`127.0.0.1:${hq.port}`)
+  expect(hq.requests).toEqual([])
+  expect(blocked).toEqual([])
+})
+
+test("a browser's route with every host reaches a name at a private address, which a host list's never does", async () => {
+  const server = await origin()
+  const { proxy: p, dialed } = proxy({ "intranet.example.com": ["127.0.0.1"], "site.example.com": [PUBLIC] })
+  const route = await p.browserLease("s1", null).route()
+  expect(await connectAndGet(route, `intranet.example.com:${server.port}`, "/wiki")).toEndWith("hello from /wiki")
+  expect(await connectAndGet(route, `site.example.com:${server.port}`, "/home")).toEndWith("hello from /home")
+  expect(dialed).toEqual([`127.0.0.1:${server.port}`, `${PUBLIC}:${server.port}`])
+  const listed = await p.browserLease("s2", grant("intranet.example.com")).route()
+  expect(await connectAndGet(listed, `intranet.example.com:${server.port}`)).toContain("resolved to a private or local address")
 })

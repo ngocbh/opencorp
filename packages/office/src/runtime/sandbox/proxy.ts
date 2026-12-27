@@ -1,4 +1,5 @@
-/** The office proxy: the one way out of a terminal sandbox whose person has a host list.
+/** The office proxy: the one way out of a terminal sandbox whose person has a host list, and of a person's browser
+ *  (`browserLease`), which reaches what their commands do but the office's own ports.
  *
  *  One proxy per office. Each connection names its session and token as the proxy URL's user and password. Ported in
  *  trimmed form from sandbox-runtime @ 0bbebed (see `proxy_wire.ts`).
@@ -25,7 +26,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { killGroup } from "../../util/proc.ts"
-import { decide, type HostGrant, loopbackPorts, type LoopbackTarget, loopbackTargets, pickAddresses, publicName } from "../../util/hosts.ts"
+import { decide, decideBrowser, type HostGrant, loopbackPorts, type LoopbackTarget, loopbackTargets, pickAddresses, publicName } from "../../util/hosts.ts"
 import { type Gate, Refusal, serve } from "./proxy_wire.ts"
 import { SAFE_PATH, SandboxUnavailable } from "./run.ts"
 
@@ -111,6 +112,8 @@ export interface ProxyOptions {
   readonly lookup?: (name: string) => Promise<readonly string[]>
   /** Connects to a checked address; tests pass a stand-in. Default `net.connect`. */
   readonly connect?: (address: string, port: number) => net.Socket
+  /** The office's own TCP ports on this machine now (HQ's web port), which no browser route reaches. Default none. */
+  readonly closed?: () => readonly number[]
   /** Error types only, never a token or a URL with one. */
   log(line: string): void
 }
@@ -124,7 +127,10 @@ interface Listener {
 /** What a lease's route serves: the session and grant `lease` was given, and who hears its refusals. */
 interface Claim {
   readonly session: string
-  readonly grant: HostGrant
+  /** Null only for a browser's route whose person reaches every host. */
+  readonly grant: HostGrant | null
+  /** A browser's route (`browserLease`): decided by `decideBrowser`, and shut out of the office's own ports. */
+  readonly browser: boolean
   readonly ask: AskHost | undefined
   readonly listeners: ReadonlySet<(blocked: Blocked) => void>
   /** The asks that wait for an answer now. */
@@ -202,9 +208,20 @@ export class OfficeProxy {
   /** `session`'s lease under `grant`. With `ask`, a connection to a public name the grant doesn't list waits for its
    *  answer, and only an allow looks the name up: a lookup alone can carry data out. */
   lease(session: string, grant: HostGrant, ask?: AskHost): Lease {
+    return this.#lease({ session, grant, browser: false, ask, listeners: new Set(), asking: new Set() })
+  }
+
+  /** `session`'s lease for its browser, which reaches what the person's commands do: `grant`'s hosts, every loopback
+   *  port too with its `localhost` (a command reaches those directly, past the proxy), or with no grant (`null`,
+   *  `network: true`) every host. Never the office's own ports on this machine (`ProxyOptions.closed`), and never
+   *  asked about: a host off the list is refused. macOS only; elsewhere `route` rejects `NoRoute`. */
+  browserLease(session: string, grant: HostGrant | null): Lease {
+    return this.#lease({ session, grant, browser: true, ask: undefined, listeners: new Set(), asking: new Set() })
+  }
+
+  #lease(claim: Claim & { readonly listeners: Set<(blocked: Blocked) => void> }): Lease {
     let held: Promise<Held> | null = null
-    const listeners = new Set<(blocked: Blocked) => void>()
-    const claim: Claim = { session, grant, ask, listeners, asking: new Set() }
+    const { listeners } = claim
     const release = async () => {
       const current = held
       held = null
@@ -258,6 +275,7 @@ export class OfficeProxy {
     if (this.#stopped) throw new NoRoute("the office proxy has stopped")
     const token = randomBytes(32).toString("base64url")
     if (this.#platform === "darwin") return this.#ownPort(claim, token)
+    if (claim.browser) throw new NoRoute(`no browser route on platform ${JSON.stringify(this.#platform)}`)
     if (this.#platform.startsWith("linux")) return this.#ownNamespace(claim, token, lost)
     throw new NoRoute(`no office proxy for platform ${JSON.stringify(this.#platform)}`)
   }
@@ -290,7 +308,8 @@ export class OfficeProxy {
       return cantListen(error)
     })
     if (this.#stopped) throw new NoRoute("the office proxy has stopped")
-    const held = await this.#holder(claim.session, claim.grant, token, shared.path, lost)
+    // A browser's route, the only one without a grant, is refused before this.
+    const held = await this.#holder(claim.session, claim.grant!, token, shared.path, lost)
     this.#tokens.set(token, claim)
     return {
       route: held.route,
@@ -341,7 +360,8 @@ export class OfficeProxy {
   /** A connected socket to what `claim`'s grant, or the person its ask reaches, lets `host:port` reach, or a `Refusal`,
    *  which its listeners hear, also when the client hung up (`signal`) before the answer. */
   async #dial(claim: Claim, host: string, port: number, signal: AbortSignal): Promise<net.Socket | Refusal> {
-    let verdict = decide(claim.grant, host, port)
+    // Only a browser's claim has no grant.
+    let verdict = claim.grant === null || claim.browser ? decideBrowser(claim.grant, host, port) : decide(claim.grant, host, port)
     const blocked = (target: string, reason: Blocked["reason"], why: string) => {
       for (const listener of claim.listeners) listener({ target, reason })
       return new Refusal(why)
@@ -369,11 +389,19 @@ export class OfficeProxy {
       if (loopback && this.#ports.has(port)) return new Refusal(`${host}:${port} is the office proxy`)
     } else {
       const lookup = this.#options.lookup ?? lookupAll
-      const picked = pickAddresses(await lookup(verdict.name), ownAddresses())
+      const found = await lookup(verdict.name)
+      const picked = verdict.every ? found.filter((address) => net.isIP(address) !== 0) : pickAddresses(found, ownAddresses())
       if (picked === null) {
         return blocked(`${verdict.name}:${port}`, "private", `${verdict.name} resolved to a private or local address`)
       }
       addresses = picked.slice(0, MAX_ADDRESSES)
+    }
+    if (claim.browser && (this.#options.closed?.() ?? []).includes(port)) {
+      // Whatever named it: an address, or a name that resolves here.
+      const own = ownAddresses()
+      const here = (address: string) => address === "::1" || address.startsWith("127.") || own.has(address)
+      if (addresses.length > 0 && addresses.every(here)) return new Refusal(`${host}:${port} is the office's own port`)
+      addresses = addresses.filter((address) => !here(address))
     }
     const connect = this.#options.connect ?? defaultConnect
     return connected(addresses, (address) => connect(address, port))
