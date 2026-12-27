@@ -1128,11 +1128,11 @@ test("browser install installs into the office's browser folder, and says why wh
   s = {
     ...standIns(dir),
     browser: async () => {
-      throw new BrowserInstallError("the office's browser works on macOS only")
+      throw new BrowserInstallError("the office's browser works on macOS and Linux only")
     },
   }
   expect(await main(["browser install", "--home", home], s)).toBe(1)
-  expect(s.err()).toBe("opencorp browser install: the office's browser works on macOS only\n")
+  expect(s.err()).toBe("opencorp browser install: the office's browser works on macOS and Linux only\n")
   s = { ...standIns(dir), browser: mustNotRun }
   expect(await main(["browser install", "--help"], s)).toBe(0)
   expect(s.out()).toStartWith("usage: opencorp browser install [-h] [--home HOME]")
