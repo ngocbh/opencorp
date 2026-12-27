@@ -15,7 +15,7 @@
  *  Linux: the server joins the route's network namespace, whose only way out is the bridge to the proxy; its loopback
  *  is the namespace's own, so nothing of the machine's is on it. bubblewrap ends the server and Chromium with the
  *  harness that started them. */
-import { execFileSync } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { parseGrant } from "../../util/hosts.ts"
@@ -106,6 +106,19 @@ function installed(root: string, arch: string, platform: string): (BrowserInstal
   } catch {
     return null
   }
+}
+
+/** The shared libraries `ldd` finds none of for the program at `file` (Chromium's, on Linux), by name; none where
+ *  `ldd` can't say. */
+export function missingLibraries(file: string): Promise<string[]> {
+  return new Promise((resolve) => {
+    const options = { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, timeout: 10_000, maxBuffer: 4 * 1024 * 1024 }
+    // ldd exits non-zero for a program it can't read, and still lists what it found.
+    execFile("/usr/bin/ldd", [file], options, (_error, stdout) => {
+      const names = String(stdout ?? "").split("\n").flatMap((line) => /^\s*(\S+) => not found/.exec(line)?.[1] ?? [])
+      resolve([...new Set(names)])
+    })
+  })
 }
 
 /** What one start of the browser's server is given. */

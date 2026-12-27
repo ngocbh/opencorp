@@ -56,7 +56,7 @@ import { type HarnessInstall, checkHarnessBinary, harnessHomes } from "../../run
 import { type HiddenFrom, hiddenPaths } from "../../runtime/sandbox/hidden.ts"
 import { openReads } from "../../runtime/sandbox/shell_reads.ts"
 import { SANDBOX_FIX } from "../../tools/terminal/terminal.ts"
-import { selfCommand, tuiAssetRoot } from "../../platform.ts"
+import { bunRuntime, selfCommand, tuiAssetRoot } from "../../platform.ts"
 import {
   checkClearOf,
   checkWorkspace,
@@ -66,6 +66,7 @@ import {
   UnsafeWorkspace,
 } from "../../runtime/sandbox/policy.ts"
 import { HOLDER_TOOLS } from "../../runtime/sandbox/proxy.ts"
+import { browserCheck } from "./browser.ts"
 import { fsHelper, run, startOnTerminal } from "../../runtime/sandbox/run.ts"
 import { hostFilter } from "../../runtime/sandbox/seccomp.ts"
 import { SEALED_DIR } from "../../runtime/sandbox/sealed.ts"
@@ -1856,6 +1857,8 @@ export interface CheckOptions {
   shellMemory?: () => Promise<string | null>
   /** Linux's `/proc/sys/dev/tty/legacy_tiocsti`, or null without it (default reads that file). */
   legacyTiocsti?: () => string | null
+  /** The browser line for a company (default `browserCheck`, which starts the installed browser). */
+  browser?: typeof browserCheck
 }
 
 /** Whether another process holds the office's lock (`host.locked`, else yian's `isLocked`); false when it can't be
@@ -2047,6 +2050,14 @@ export async function checks(home: string, options: CheckOptions): Promise<Check
     const listed = [...company.people.values()].some((p) => typeof personNetwork(p.permissions) === "object")
     const hostList = hostListCheck(host.platform, listed, resolveTools(run.env))
     if (hostList !== null) found.push(hostList)
+    const browser = await (options.browser ?? browserCheck)(company, {
+      platform: host.platform,
+      arch: process.arch,
+      root: paths.browser,
+      runtime: bunRuntime(),
+      tools: resolveTools(run.env),
+    })
+    if (browser !== null) found.push(browser)
     const settings = readSettings(company)
     const uses = settings.system.length > 0 || settings.denyRead.length > 0
     // Where the sandbox doesn't run, its own line says why, and no employee's command runs at all.

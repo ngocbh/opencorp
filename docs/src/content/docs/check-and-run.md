@@ -72,6 +72,10 @@ For each employee you allow MCP servers, doctor lists those servers and whether 
 by name only, and warns when a harness the employee uses doesn't ([MCP servers](/instruments/#mcp-servers),
 [Give an employee GitHub](/github/)).
 
+When an employee is granted [the browser](/instruments/#the-browser), doctor starts it in its sandbox and opens a
+blank page. It warns when the browser isn't installed (run `opencorp browser install`), when Linux lacks a program
+its route needs or a system library Chromium needs, naming each, or when it doesn't start, with what it said.
+
 For employees who [use your GitHub account](/github/#let-an-employee-use-your-account), doctor names them
 and the account, and warns when the GitHub CLI is missing or signed out, or when your sign-in holds more than a plain
 `gh auth login` asks for.
