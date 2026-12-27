@@ -447,6 +447,10 @@ export function buildOffice(
         store.recordWorker(key, { pid, pgid: pid, startTime: startTime(pid) ?? 0 })
         return () => store.removeWorker(key, pid)
       },
+      closed: () => {
+        const port = office.hq?.boundPort ?? null
+        return port === null ? [] : [port]
+      },
       log: log("WARNING", "opencorp.sandbox.proxy"),
     })
     office.onStop.push(() => office.proxy?.stop())

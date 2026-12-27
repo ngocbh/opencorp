@@ -110,12 +110,13 @@ export function loopbackPorts(grant: HostGrant): readonly number[] {
  *  IP literal, brackets allowed); `localhost` is read as `127.0.0.1`.
  *
  *  - `dial`: a listed IP literal: connect to `address` as is, no guard.
- *  - `resolve`: a listed name: resolve it once, then connect only to what `pickAddresses` keeps.
+ *  - `resolve`: a listed name: resolve it once, then connect only to what `pickAddresses` keeps; with `every`
+ *    (`decideBrowser` alone), to whatever it resolves to.
  *  - `refuse`: not listed, or not a host name at all. `target` is the refused `host:port` as a list entry would
  *    name it, so it is safe to show whatever the client sent, or null for no valid host; `why` is the 403 body. */
 export type Verdict =
   | { readonly kind: "dial"; readonly address: string }
-  | { readonly kind: "resolve"; readonly name: string }
+  | { readonly kind: "resolve"; readonly name: string; readonly every?: true }
   | { readonly kind: "refuse"; readonly target: string | null; readonly why: string }
 
 export function decide(grant: HostGrant, host: string, port: number): Verdict {
@@ -138,6 +139,22 @@ export function decide(grant: HostGrant, host: string, port: number): Verdict {
       ((rule.kind === "name" && rule.name === target) || (rule.kind === "suffix" && target.endsWith(rule.suffix))),
   )
   return listed ? { kind: "resolve", name: target } : refuse(target)
+}
+
+/** What the proxy does with a browser's request for `host:port`, where the person's browser reaches what their
+ *  commands do: under `grant`, what `decide` says, and with `localhost: true` every loopback address and port too,
+ *  which a command reaches directly; with no grant (`network: true`, `null` here), every address, and every name at
+ *  whatever it resolves to. */
+export function decideBrowser(grant: HostGrant | null, host: string, port: number): Verdict {
+  const target = normalHost(host)
+  const ip = literal(target)
+  if (grant === null) {
+    if (ip !== null) return { kind: "dial", address: ip.address }
+    if (!isName(target)) return { kind: "refuse", target: null, why: "the request names no valid host" }
+    return { kind: "resolve", name: target, every: true }
+  }
+  if (ip !== null && grant.localhost && isLoopback(ip.address)) return { kind: "dial", address: ip.address }
+  return decide(grant, host, port)
 }
 
 /** Whether `grant` lists canonical name `host` on every port, by itself or under a wildcard. */

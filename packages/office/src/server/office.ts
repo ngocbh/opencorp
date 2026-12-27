@@ -55,6 +55,8 @@ export interface RequestContext {
 /** What HQ's routes on the office socket (`server/routes/hq.ts`) call on HQ: its status, one-time links, the company at
  *  HEAD, and the browser sessions. `Hq` has all of it; `attach` sets `office.hq`. */
 export interface OfficeHq {
+  /** HQ's TCP port on loopback while it listens there, which the office proxy closes to a browser's route. */
+  readonly boundPort: number | null
   status(): Promise<HqStatus>
   mint(handle: string, options: { issuer: string; openFile: boolean; sha: string }): Promise<PairCode>
   readonly snapshots: { head(): Promise<CompanyView | null> }
