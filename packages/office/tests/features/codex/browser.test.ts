@@ -22,7 +22,7 @@ function browserIn() {
   const build = path.join(root, "builds", "chromium_headless_shell-7", "chrome-headless-shell-mac-arm64")
   fs.mkdirSync(build, { recursive: true })
   fs.writeFileSync(path.join(build, "chrome-headless-shell"), "")
-  return browserInstall(root, "arm64")!
+  return browserInstall(root, "arm64", "darwin")!
 }
 
 /** A stand-in for the office proxy's browser routes: `leased` gets each lease's session and grant, `released` each
@@ -88,10 +88,10 @@ test("an employee granted browser gets the office's browser server in their Code
   expect(released).toEqual([sid])
 })
 
-test("an employee granted browser gets none in Codex, and the log says why: off macOS, with no browser installed, with no office proxy, or when the owner's Codex config has a server named browser", async () => {
+test("an employee granted browser gets none in Codex, and the log says why: off macOS and Linux, with no browser installed, with no office proxy, or when the owner's Codex config has a server named browser", async () => {
   const install = browserIn()
   const cases: [string, Parameters<typeof makeCodex>[0], boolean, Record<string, unknown>][] = [
-    ["it works on macOS only", { platform: "linux", browser: () => install }, true, {}],
+    ["it works on macOS and Linux only", { platform: "win32", browser: () => install }, true, {}],
     ["the office proxy isn't running", { platform: "darwin", browser: () => install }, false, {}],
     [
       "your Codex config defines an MCP server named browser, which the office's would merge with",

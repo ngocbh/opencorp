@@ -507,6 +507,50 @@ test("on Linux, where every route shares one socket, a lease hears only the refu
   expect(ofB.blocked).toEqual([{ target: "two.example.com:443", reason: "unlisted" }])
 })
 
+test("on Linux a browser's route is a namespace with the bridge and no forward, whatever loopback its grant lists, and the proxy decides each port", async () => {
+  const server = await origin()
+  const dir = shortDir()
+  const bin = tempDir()
+  // A stand-in namespace holder that leaves its arguments behind, each on a line.
+  const holder = path.join(bin, "unshare")
+  const seen = path.join(bin, "seen")
+  fs.writeFileSync(holder, `#!/bin/sh\nprintf '%s\\n' "$@" >> ${seen}\necho ready\nexec sleep 60\n`, { mode: 0o755 })
+  const other = "/usr/bin/true"
+  const p = new OfficeProxy({
+    dir: () => path.join(dir, "proxy"),
+    platform: "linux",
+    tools: { socat: other, unshare: holder, nsenter: "/usr/bin/nsenter", ip: other },
+    track: () => () => {},
+    log: () => {},
+  })
+  stops.push(() => p.stop())
+  const local = parseGrant({ hosts: [`127.0.0.1:${server.port}`], localhost: true }).grant
+  const forwards = () => fs.readFileSync(seen, "utf8").split("\n").filter((line) => /^TCP[46]-LISTEN:/.test(line))
+  const terminal = await p.lease("s0", local).route()
+  expect(forwards()).toHaveLength(1)
+  fs.rmSync(seen)
+  const sock = path.join(dir, "proxy", "proxy.sock")
+  for (const reach of [local, null]) {
+    const route = await p.browserLease("s1", reach).route()
+    expect(route.join).toEqual({ pid: expect.any(Number), nsenter: "/usr/bin/nsenter" })
+    expect(route.port).toBe(3128)
+    expect(forwards()).toEqual([])
+    // What the bridge carries: a CONNECT on the shared socket, under the route's token.
+    const reply = await new Promise<string>((resolve) => {
+      const socket = net.connect({ path: sock })
+      let got = ""
+      socket.on("data", (chunk) => {
+        got += chunk.toString()
+        if (got.includes("\r\n\r\n") && got.startsWith("HTTP/1.1 200")) socket.write("GET /app HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+      })
+      socket.once("close", () => resolve(got))
+      socket.write(`CONNECT 127.0.0.1:${server.port} HTTP/1.1\r\n${basic(route)}\r\n`)
+    })
+    expect(reply).toEndWith("hello from /app")
+  }
+  expect(terminal.join).not.toBeNull()
+})
+
 /** An `AskHost` whose asks wait until a test answers them: the hosts asked, and each ask's signal, in order. */
 function asking() {
   const asked: string[] = []

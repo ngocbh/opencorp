@@ -5,7 +5,12 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
-import { BrowserInstallError, type InstallOptions, installBrowser } from "../../../src/features/setup/browser.ts"
+import {
+  BrowserInstallError,
+  type InstallOptions,
+  installBrowser,
+  missingLibraries,
+} from "../../../src/features/setup/browser.ts"
 import { PLAYWRIGHT_VERSION, browserInstall } from "../../../src/runtime/sandbox/browser.ts"
 import { tempDir } from "../../helpers.ts"
 
@@ -80,7 +85,7 @@ test("an install fetches the pinned package, runs Playwright's installer on the 
     PLAYWRIGHT_BROWSERS_PATH: path.join(s.root, "builds"),
     BUN_BE_BUN: "1",
   })
-  expect(browserInstall(s.root, "arm64")).toEqual({ playwright: pw, builds: path.join(s.root, "builds") })
+  expect(browserInstall(s.root, "arm64", "darwin")).toEqual({ playwright: pw, builds: path.join(s.root, "builds") })
   expect(fs.statSync(s.root).mode & 0o777).toBe(0o700)
   // Nothing of the download is left.
   expect(fs.readdirSync(s.root).sort()).toEqual(["builds", "node_modules"])
@@ -104,7 +109,7 @@ test("a package of another version is replaced, and the build fetched again", as
   await expect(installBrowser(old.options)).rejects.toThrow(BrowserInstallError)
   const s = setup(undefined, { root: old.root })
   await installBrowser(s.options)
-  expect(browserInstall(old.root, "arm64")).not.toBeNull()
+  expect(browserInstall(old.root, "arm64", "darwin")).not.toBeNull()
 })
 
 test("a package whose hash isn't the pinned one is refused before anything is unpacked", async () => {
@@ -147,9 +152,59 @@ test("the installer gets the environment's proxy settings, and nothing else of i
   expect(s.ran[0]!.env.HOME).toBe(path.join(s.root, `home.${process.pid}`))
 })
 
-test("off macOS nothing is installed", async () => {
-  const s = setup(undefined, { platform: "linux" })
-  await expect(installBrowser(s.options)).rejects.toThrow("the office's browser works on macOS only")
+test("off macOS and Linux nothing is installed", async () => {
+  const s = setup(undefined, { platform: "win32" })
+  await expect(installBrowser(s.options)).rejects.toThrow("the office's browser works on macOS and Linux only")
   expect(s.fetched).toEqual([])
   expect(fs.existsSync(s.root)).toBe(false)
+})
+
+/** `setup` for an x64 Linux machine that lacks the shared libraries `missing`; `checked` collects the programs asked
+ *  about. */
+function linuxSetup(missing: string[]) {
+  const checked: string[] = []
+  const s = setup(undefined, {
+    platform: "linux",
+    arch: "x64",
+    run: async (_argv, { env }) => {
+      const build = path.join(env.PLAYWRIGHT_BROWSERS_PATH!, "chromium_headless_shell-1217", "chrome-headless-shell-linux64")
+      fs.mkdirSync(build, { recursive: true })
+      fs.writeFileSync(path.join(build, "chrome-headless-shell"), "")
+      return { code: 0, stdout: "", stderr: "" }
+    },
+    libraries: async (shell) => {
+      checked.push(shell)
+      return missing
+    },
+  })
+  return { ...s, checked, missing }
+}
+
+test("on Linux an install lays out Linux's build, and checks Chromium finds its shared libraries", async () => {
+  const s = linuxSetup([])
+  await installBrowser(s.options)
+  expect(browserInstall(s.root, "x64", "linux")).not.toBeNull()
+  const shell = path.join(s.root, "builds", "chromium_headless_shell-1217", "chrome-headless-shell-linux64", "chrome-headless-shell")
+  expect(s.checked).toEqual([shell])
+  expect(s.said.at(-1)).toBe(`The office's browser is installed in ${s.root}.`)
+})
+
+test("on Linux an install whose Chromium lacks system libraries names them, and so does the next run", async () => {
+  const s = linuxSetup(["libnss3.so", "libgbm.so.1"])
+  const said =
+    `the browser is in ${s.root}, but Chromium needs system libraries this machine lacks: libnss3.so, libgbm.so.1.`
+    + " Install the packages that hold them, then run `opencorp browser install` again"
+  await expect(installBrowser(s.options)).rejects.toThrow(new BrowserInstallError(said))
+  // Installed, so nothing is fetched again: only the libraries are checked.
+  await expect(installBrowser(s.options)).rejects.toThrow(said)
+  expect(s.fetched).toHaveLength(1)
+  // Once the owner has installed them.
+  s.missing.length = 0
+  await installBrowser(s.options)
+  expect(s.said.at(-1)).toBe(`The office's browser is already installed in ${s.root}.`)
+})
+
+test("a program's missing libraries are the ones ldd finds none of", async () => {
+  // A program that needs none, or no ldd at all (a Mac): nothing to name.
+  expect(await missingLibraries("/bin/sh")).toEqual([])
 })

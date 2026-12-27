@@ -378,7 +378,7 @@ function browserIn(root: string) {
   const build = path.join(root, "builds", "chromium_headless_shell-7", "chrome-headless-shell-mac-arm64")
   fs.mkdirSync(build, { recursive: true })
   fs.writeFileSync(path.join(build, "chrome-headless-shell"), "")
-  return browserInstall(root, "arm64")!
+  return browserInstall(root, "arm64", "darwin")!
 }
 
 test("a start given the office's browser loads it as the browser server, sandboxed, beside the owner's servers; its tools run unasked but the two no session gets", () => {
@@ -391,6 +391,7 @@ test("a start given the office's browser loads it as the browser server, sandbox
     install: browserIn(path.join(root, "browser")),
     runtime: process.execPath,
     route: { session: "s1", token: "the-route-token", port: 41234, join: null },
+    platform: "darwin",
   }
   const p = permission({ allowedMcp: ["github", "browser"], mcpHome })
   const options = { claude: fake.claude, configDir: path.join(home, ".claude"), claudeJson: config, promptDir: prompt }

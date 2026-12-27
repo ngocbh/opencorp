@@ -204,7 +204,7 @@ function browserIn() {
   const build = path.join(root, "builds", "chromium_headless_shell-7", "chrome-headless-shell-mac-arm64")
   fs.mkdirSync(build, { recursive: true })
   fs.writeFileSync(path.join(build, "chrome-headless-shell"), "")
-  return browserInstall(root, "arm64")!
+  return browserInstall(root, "arm64", "darwin")!
 }
 
 /** A stand-in for the office proxy's browser routes: `leased` gets each lease's session and grant, `released` each
@@ -272,13 +272,13 @@ test("an employee granted browser gets the office's browser server on macOS, san
   expect(h.lines).toEqual([])
 })
 
-test("an employee granted browser gets none, and the log says why, off macOS, with a network that reaches nothing, with no browser installed, or with no office proxy", async () => {
+test("an employee granted browser gets none, and the log says why, off macOS and Linux, with a network that reaches nothing, with no browser installed, or with no office proxy", async () => {
   const granted = (network: unknown) =>
     person("minh", { tools: ["yian", "claude", "browser"], permissions: { filesystem: { write: "workspace" }, network } })
   const reaches = { hosts: ["example.com"] }
   const install = browserIn()
   const cases: [string, Parameters<typeof makeClaude>[0], boolean][] = [
-    ["it works on macOS only", { files: { "people/minh/person.yaml": granted(reaches) }, platform: "linux", socatLibraries: () => [], browser: () => install }, true],
+    ["it works on macOS and Linux only", { files: { "people/minh/person.yaml": granted(reaches) }, platform: "win32", socatLibraries: () => [], browser: () => install }, true],
     ["their network reaches nothing", { files: { "people/minh/person.yaml": granted(false) }, platform: "darwin", browser: () => install }, true],
     ["the office proxy isn't running", { files: { "people/minh/person.yaml": granted(reaches) }, platform: "darwin", browser: () => install }, false],
   ]

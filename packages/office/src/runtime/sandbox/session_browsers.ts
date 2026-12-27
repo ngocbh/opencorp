@@ -29,7 +29,7 @@ export interface SessionBrowsersOptions {
 }
 
 /** What one start of a session's browser server is given, besides its folders. */
-export type SessionBrowser = Pick<BrowserStart, "install" | "runtime" | "route">
+export type SessionBrowser = Pick<BrowserStart, "install" | "runtime" | "route" | "platform">
 
 export class SessionBrowsers {
   readonly #o: SessionBrowsersOptions
@@ -41,17 +41,18 @@ export class SessionBrowsers {
   }
 
   /** The browser for one start of session `sessionId`, whose employee `person` has `permission`: the installed
-   *  browser, the Bun to run its server, and the session's route through the office proxy, which reaches what the
-   *  employee's network does (every host, or their host list) and is leased once for the session. Null where the
-   *  permission grants none (`tools: [browser]`), and, with a log line saying why, where the session gets none: off
-   *  macOS, a network that reaches nothing, no proxy, no browser installed, or no route. */
+   *  browser, the Bun to run its server, the platform whose sandbox it starts in, and the session's route through the
+   *  office proxy, which reaches what the employee's network does (every host, or their host list) and is leased once
+   *  for the session. Null where the permission grants none (`tools: [browser]`), and, with a log line saying why,
+   *  where the session gets none: off macOS and Linux, a network that reaches nothing, no proxy, no browser installed,
+   *  or no route (on Linux, a machine without the programs a route's namespace needs). */
   async start(sessionId: string, person: string, permission: EmployeePermission): Promise<SessionBrowser | null> {
     if (permission.browser !== true) return null
     const none = (why: string) => {
       this.#o.log(`${this.#o.harness} session ${sessionId}: @${person} is granted browser but gets none: ${why}`)
       return null
     }
-    if (this.#o.platform !== "darwin") return none("it works on macOS only")
+    if (this.#o.platform !== "darwin" && this.#o.platform !== "linux") return none("it works on macOS and Linux only")
     const { network } = permission
     if (network === false) return none("their network reaches nothing")
     const proxy = this.#o.proxy()
@@ -69,7 +70,7 @@ export class SessionBrowsers {
       this.#routes.set(sessionId, held)
     }
     try {
-      return { install, runtime: this.#o.runtime(), route: await held.route() }
+      return { install, runtime: this.#o.runtime(), route: await held.route(), platform: this.#o.platform }
     } catch (error) {
       return none(`the office proxy gave it no route (${error instanceof Error ? error.name : typeof error})`)
     }

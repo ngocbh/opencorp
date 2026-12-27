@@ -963,7 +963,7 @@ function* checkMcpServers(repo: CompanyRepo): Iterable<RepoIssue> {
 
 /** A person granted `browser` uses a harness that gets its tools, Codex or Claude Code (a warning otherwise), and
  *  their network reaches something: every host, a listed host, or loopback (an error otherwise, since the browser
- *  could open no page). A warning each time: the browser works on macOS only. */
+ *  could open no page). */
 function* checkBrowser(repo: CompanyRepo): Iterable<RepoIssue> {
   for (const [handle, person] of sorted(repo.people)) {
     if (!person.tools.includes("browser")) continue
@@ -980,9 +980,6 @@ function* checkBrowser(repo: CompanyRepo): Iterable<RepoIssue> {
         `@${handle} is granted browser, but their network reaches nothing, so the browser can open no page; list the`
         + " hosts they need, or set localhost: true to open the apps they run")
     }
-    yield repoIssue(file, "person.browser_macos",
-      `browser works on macOS only: elsewhere @${handle}'s Codex and Claude Code sessions get no browser tools`,
-      "warning")
   }
 }
 

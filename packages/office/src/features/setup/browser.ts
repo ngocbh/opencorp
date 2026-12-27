@@ -1,11 +1,12 @@
 /** `opencorp browser install`: puts the office's browser in its folder (`OfficePaths.browser`), once. It is the
  *  `playwright-core` package the office drives, fetched from npm and checked against the hash pinned here, and the
  *  one Chromium build that package names, fetched by the package's own installer. Nothing else installs them: the
- *  download is about 100 MB, and the owner starts it. */
+ *  download is about 100 MB, and the owner starts it. On Linux Chromium also needs shared libraries of the system's,
+ *  which only the owner can install: the command names the ones this machine lacks. */
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
-import { PLAYWRIGHT_VERSION, browserInstall } from "../../runtime/sandbox/browser.ts"
+import { PLAYWRIGHT_VERSION, browserInstall, headlessShell } from "../../runtime/sandbox/browser.ts"
 import { privateDir } from "../../runtime/sandbox/harness_temp.ts"
 import { type Completed, runCommand } from "../../runtime/service/launch.ts"
 import { CHECKOUT_FLAGS } from "../../platform.ts"
@@ -42,16 +43,22 @@ export interface InstallOptions {
   fetch?: (url: string) => Promise<Uint8Array>
   /** Runs Playwright's installer with exactly `env` (default `runCommand`, in a process group of its own). */
   run?: (argv: readonly [string, ...string[]], options: { env: Record<string, string> }) => Promise<Completed>
+  /** Linux: the shared libraries the program at `shell` needs and this machine lacks (default `missingLibraries`). */
+  libraries?: (shell: string) => Promise<readonly string[]>
 }
 
 /** Installs the browser in `root`, unless one is there (`browserInstall`): makes `root` private, replaces
  *  `<root>/node_modules/playwright-core` with the pinned package, and has that package's installer fetch the headless
- *  shell into `<root>/builds`. Throws `BrowserInstallError` off macOS, for a download that fails or a package whose
- *  hash differs, for an installer that fails, and when the browser still isn't found afterwards. */
+ *  shell into `<root>/builds`. Throws `BrowserInstallError` off macOS and Linux, for a download that fails or a
+ *  package whose hash differs, for an installer that fails, when the browser still isn't found afterwards, and on
+ *  Linux, installed just now or before, when Chromium lacks a shared library of the system's. */
 export async function installBrowser(options: InstallOptions): Promise<void> {
-  const { root, say } = options
-  if (options.platform !== "darwin") throw new BrowserInstallError("the office's browser works on macOS only")
-  if (browserInstall(root, options.arch) !== null) {
+  const { root, say, platform, arch } = options
+  if (platform !== "darwin" && platform !== "linux") {
+    throw new BrowserInstallError("the office's browser works on macOS and Linux only")
+  }
+  if (browserInstall(root, arch, platform) !== null) {
+    await checkLibraries(options)
     say(`The office's browser is already installed in ${root}.`)
     return
   }
@@ -91,10 +98,37 @@ export async function installBrowser(options: InstallOptions): Promise<void> {
     const last = `${done.stdout}\n${done.stderr}`.split("\n").filter((line) => line.trim() !== "").slice(-3)
     throw new BrowserInstallError(`Playwright's installer failed (exit ${done.code}): ${last.join(" | ")}`)
   }
-  if (browserInstall(root, options.arch) === null) {
+  if (browserInstall(root, arch, platform) === null) {
     throw new BrowserInstallError(`the browser still isn't found in ${root} after the install`)
   }
+  await checkLibraries(options)
   say(`The office's browser is installed in ${root}.`)
+}
+
+/** On Linux, throws `BrowserInstallError` naming the shared libraries the installed Chromium needs and this machine
+ *  lacks. Playwright's installer only warns of them, and Chromium then fails at its first page. */
+async function checkLibraries(options: InstallOptions): Promise<void> {
+  if (options.platform !== "linux") return
+  const shell = headlessShell(options.root, options.arch, options.platform)
+  if (shell === null) return
+  const missing = await (options.libraries ?? missingLibraries)(shell)
+  if (missing.length === 0) return
+  throw new BrowserInstallError(
+    `the browser is in ${options.root}, but Chromium needs system libraries this machine lacks: ${missing.join(", ")}.`
+    + " Install the packages that hold them, then run `opencorp browser install` again",
+  )
+}
+
+/** The shared libraries `ldd` finds none of for the program at `file`, by name; none where `ldd` can't say. */
+export async function missingLibraries(file: string): Promise<string[]> {
+  let listed: Completed
+  try {
+    listed = await runCommand(["/usr/bin/ldd", file], { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } })
+  } catch {
+    return []
+  }
+  const names = listed.stdout.split("\n").flatMap((line) => /^\s*(\S+) => not found/.exec(line)?.[1] ?? [])
+  return [...new Set(names)]
 }
 
 /** Fetches the pinned package, checks its hash, and unpacks it as `<root>/node_modules/playwright-core`, in place of

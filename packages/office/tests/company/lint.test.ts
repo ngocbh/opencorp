@@ -1206,7 +1206,7 @@ test("a host list warns of local literals, of localhost on macOS, and of what di
   expect(await codes(["yian"], { hosts: ["*.github.com"], localhost: true })).toEqual(loopback)
 })
 
-test("a browser needs a harness to run in and something to reach, and lint says it is macOS only", async () => {
+test("a browser needs a harness to run in and something to reach", async () => {
   const found = async (tools: string[], network: unknown) => {
     const root = makeCompany({ "people/minh/person.yaml": person("minh", { tools, permissions: { network } }) })
     return (await lint(loadRepo(root)))
@@ -1214,15 +1214,9 @@ test("a browser needs a harness to run in and something to reach, and lint says 
       .map((i) => [i.code, i.path, i.message, i.severity])
   }
   const file = "people/minh/person.yaml"
-  const macos = [
-    "person.browser_macos",
-    file,
-    "browser works on macOS only: elsewhere @minh's Codex and Claude Code sessions get no browser tools",
-    "warning",
-  ]
-  expect(await found(["claude", "browser"], { hosts: ["example.com"] })).toEqual([macos])
-  expect(await found(["codex", "browser"], { localhost: true })).toEqual([macos])
-  expect(await found(["claude", "browser"], true)).toEqual([macos])
+  expect(await found(["claude", "browser"], { hosts: ["example.com"] })).toEqual([])
+  expect(await found(["codex", "browser"], { localhost: true })).toEqual([])
+  expect(await found(["claude", "browser"], true)).toEqual([])
   expect(await found(["claude"], false)).toEqual([])
   expect(await found(["yian", "browser"], true)).toEqual([
     [
@@ -1232,7 +1226,6 @@ test("a browser needs a harness to run in and something to reach, and lint says 
         " codex or claude to tools",
       "warning",
     ],
-    macos,
   ])
   const nothing = [
     "person.browser_nothing_to_reach",
@@ -1241,8 +1234,8 @@ test("a browser needs a harness to run in and something to reach, and lint says 
       " they need, or set localhost: true to open the apps they run",
     "error",
   ]
-  expect(await found(["claude", "browser"], false)).toEqual([nothing, macos])
-  expect(await found(["claude", "browser"], { hosts: [], localhost: false })).toEqual([nothing, macos])
+  expect(await found(["claude", "browser"], false)).toEqual([nothing])
+  expect(await found(["claude", "browser"], { hosts: [], localhost: false })).toEqual([nothing])
 })
 
 test("an MCP server name that isn't plain, or is listed twice, fails lint and allows nothing", async () => {
