@@ -44,6 +44,8 @@ function setup(pkg = tarball(), given: Partial<InstallOptions> = {}) {
     },
     run: async (argv, { env }) => {
       ran.push({ argv, env })
+      // What Bun leaves in the home it is given.
+      fs.mkdirSync(path.join(env.HOME!, "Library"))
       const build = path.join(env.PLAYWRIGHT_BROWSERS_PATH!, "chromium_headless_shell-1217", "chrome-headless-shell-mac-arm64")
       fs.mkdirSync(build, { recursive: true })
       fs.writeFileSync(path.join(build, "chrome-headless-shell"), "")
@@ -74,7 +76,7 @@ test("an install fetches the pinned package, runs Playwright's installer on the 
   ])
   expect(s.ran[0]!.env).toEqual({
     PATH: "/usr/bin:/bin",
-    HOME: s.root,
+    HOME: path.join(s.root, `home.${process.pid}`),
     PLAYWRIGHT_BROWSERS_PATH: path.join(s.root, "builds"),
     BUN_BE_BUN: "1",
   })
@@ -142,7 +144,7 @@ test("the installer gets the environment's proxy settings, and nothing else of i
   expect(s.ran[0]!.env.HTTPS_PROXY).toBe("http://proxy.test:3128")
   expect(s.ran[0]!.env.NO_PROXY).toBe("localhost")
   expect(Object.keys(s.ran[0]!.env)).not.toContain("SECRET_TOKEN")
-  expect(s.ran[0]!.env.HOME).toBe(s.root)
+  expect(s.ran[0]!.env.HOME).toBe(path.join(s.root, `home.${process.pid}`))
 })
 
 test("off macOS nothing is installed", async () => {

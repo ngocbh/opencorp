@@ -64,9 +64,11 @@ export async function installBrowser(options: InstallOptions): Promise<void> {
   say(`Downloading playwright-core ${PLAYWRIGHT_VERSION}…`)
   const playwright = await installPackage(options)
   say("Downloading Chromium's headless shell (about 100 MB)…")
+  // The installer's home, where Bun keeps a cache: thrown away once it is done.
+  const scratch = path.join(root, `home.${process.pid}`)
   const env: Record<string, string> = {
     PATH: "/usr/bin:/bin",
-    HOME: root,
+    HOME: scratch,
     PLAYWRIGHT_BROWSERS_PATH: path.join(root, "builds"),
     // The office's compiled binary runs a script as Bun does.
     BUN_BE_BUN: "1",
@@ -77,7 +79,14 @@ export async function installBrowser(options: InstallOptions): Promise<void> {
   }
   const run = options.run ?? ((argv, o) => runCommand(argv, { env: o.env, group: true, timeoutMs: INSTALL_TIMEOUT_MS }))
   const cli = path.join(playwright, "cli.js")
-  const done = await run([options.runtime, ...CHECKOUT_FLAGS, cli, "install", "chromium-headless-shell"], { env })
+  let done: Completed
+  try {
+    fs.rmSync(scratch, { recursive: true, force: true })
+    fs.mkdirSync(scratch, { mode: 0o700 })
+    done = await run([options.runtime, ...CHECKOUT_FLAGS, cli, "install", "chromium-headless-shell"], { env })
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
   if (done.code !== 0) {
     const last = `${done.stdout}\n${done.stderr}`.split("\n").filter((line) => line.trim() !== "").slice(-3)
     throw new BrowserInstallError(`Playwright's installer failed (exit ${done.code}): ${last.join(" | ")}`)
