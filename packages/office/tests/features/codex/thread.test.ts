@@ -3,6 +3,10 @@
  *  doctor's probe of a thread that starts but can't be used. */
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
+import http from "node:http"
+import { createRequire } from "node:module"
+import type { AddressInfo } from "node:net"
+import os from "node:os"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
@@ -19,7 +23,10 @@ import {
 import { fenceIn, freshFolder, mcpFolder, removeFolder, sweepTemp } from "../../../src/runtime/sandbox/harness_temp.ts"
 import { instructions } from "../../../src/runtime/sessions/speakers.ts"
 import { type EmployeePermission, codexThread, harnessPath } from "../../../src/runtime/sandbox/harness_profile.ts"
+import { BROWSER_HIDDEN_TOOLS, type BrowserInstall, browserInstall } from "../../../src/runtime/sandbox/browser.ts"
 import { UnsafeProfile } from "../../../src/runtime/sandbox/policy.ts"
+import { OfficeProxy, type Route } from "../../../src/runtime/sandbox/proxy.ts"
+import { parseGrant } from "../../../src/util/hosts.ts"
 import { APP_SERVER_ARGS, CodexProcess, nativeCodex, threadLoad } from "../../../src/tools/codex/codex.ts"
 import { RpcError } from "../../../src/tools/codex/rpc.ts"
 import { isGone, tempDir, waitFor } from "../../helpers.ts"
@@ -625,6 +632,170 @@ test.skipIf(NO_CODEX)(
       await proc.close(2000)
     }
     expect(fs.readFileSync(path.join(codexHome, "config.toml"), "utf8")).toBe(config)
+  },
+  120_000,
+)
+
+/** This Mac's Playwright as an install, as the web app's tests install it (the package the repo pins and the owner's
+ *  build cache); null off macOS, or where either is missing or the cache holds another build. */
+function realBrowser(): BrowserInstall | null {
+  if (process.platform !== "darwin") return null
+  try {
+    const app = path.resolve(import.meta.dir, "../../../../app")
+    const found = createRequire(path.join(app, "package.json")).resolve("@playwright/test/package.json")
+    const core = path.dirname(createRequire(found).resolve("playwright-core/package.json"))
+    const root = fs.realpathSync(tempDir())
+    fs.mkdirSync(path.join(root, "node_modules"))
+    fs.symlinkSync(core, path.join(root, "node_modules", "playwright-core"))
+    fs.symlinkSync(path.join(os.homedir(), "Library", "Caches", "ms-playwright"), path.join(root, "builds"))
+    return browserInstall(root)
+  } catch {
+    return null
+  }
+}
+
+test.skipIf(NO_CODEX)(
+  "a real codex starts the office's browser server from the thread's config, in the office's folder, and lists its tools but the hidden ones",
+  async () => {
+    const install = realBrowser()
+    if (install === null) return
+    const real = realHome()
+    const ws = path.join(real.root, "ws")
+    const { p, proc } = await realServer(real, ws)
+    p.mcpHome = mcpFolder(fs.realpathSync(tempDir()), "real")
+    const route: Route = { session: "real", token: "the-route-token", port: 9, join: null }
+    try {
+      await proc.start()
+      const params = await employeeLoad(proc.rpc!, p, "opencorp-real", real.options.codex.install, {
+        browser: { install, runtime: process.execPath, route },
+      })
+      const loaded = await proc.rpc!.request("thread/start", { ...params, ephemeral: true })
+      checkLoaded(loaded, "opencorp-real")
+      const threadId = (loaded as { thread: { id: string } }).thread.id
+      type Listed = { data: { name: string; tools: Record<string, unknown> }[] }
+      const listed = async () =>
+        (await proc.rpc!.request("mcpServerStatus/list", { threadId, detail: "toolsAndAuthOnly" })) as Listed
+      const tools = () => listed().then((l) => Object.keys(l.data.find((s) => s.name === "browser")?.tools ?? {}))
+      await waitFor(async () => (await tools()).length > 0, { timeout: 30_000, what: "the browser server's tools" })
+      const names = await tools()
+      expect(names).toEqual(expect.arrayContaining(["browser_navigate", "browser_snapshot", "browser_take_screenshot"]))
+      for (const hidden of BROWSER_HIDDEN_TOOLS) expect(names).not.toContain(hidden)
+      // The owner's own server stays off.
+      await sleep(1000)
+      expect(fs.existsSync(real.marker)).toBe(false)
+    } finally {
+      await proc.close(2000)
+    }
+    expect(fs.readFileSync(path.join(real.codexHome, "config.toml"), "utf8")).toBe(real.config)
+  },
+  120_000,
+)
+
+/** A model for a real Codex, on the Responses API: its first answer runs `script` with Codex's `exec` tool (JavaScript
+ *  whose `tools` are the thread's, an MCP server's as `mcp__<server>__<tool>`); once that has an output, it says
+ *  `done`. `bodies` are the requests it got. */
+async function scriptedModel(script: string) {
+  const bodies: Record<string, any>[] = []
+  const server = http.createServer((request, response) => {
+    let text = ""
+    request.on("data", (chunk: Buffer) => (text += chunk.toString()))
+    request.on("end", () => {
+      const body = JSON.parse(text || "{}") as Record<string, any>
+      bodies.push(body)
+      const id = `resp_${bodies.length}`
+      const ran = (body.input ?? []).some((item: { type?: unknown }) => item.type === "custom_tool_call_output")
+      const item = ran
+        ? { type: "message", id: `msg_${id}`, role: "assistant", content: [{ type: "output_text", text: "done" }] }
+        : { type: "custom_tool_call", id: `ctc_${id}`, call_id: `call_${id}`, name: "exec", input: script }
+      const usage = { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 }
+      const events = [
+        { type: "response.created", response: { id } },
+        { type: "response.output_item.done", output_index: 0, item },
+        { type: "response.completed", response: { id, usage } },
+      ]
+      response.writeHead(200, { "content-type": "text/event-stream" })
+      for (const event of events) response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+      response.end()
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  return { port: (server.address() as AddressInfo).port, bodies, close: () => server.close() }
+}
+
+test.skipIf(NO_CODEX)(
+  "on a real codex, the model's call of a browser tool runs with nothing asked, through the office proxy: the employee's local app opens",
+  async () => {
+    const install = realBrowser()
+    if (install === null) return
+    const real = realHome()
+    const { root, options } = real
+    const app = http.createServer((_request, response) => {
+      response.setHeader("content-type", "text/html")
+      response.end("<title>the employee's app 7c1d</title><h1>hello</h1>")
+    })
+    await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve))
+    const url = `http://localhost:${(app.address() as AddressInfo).port}/`
+    const script =
+      `const page = await tools.mcp__browser__browser_navigate({ url: ${JSON.stringify(url)} })\n` +
+      'text(JSON.stringify(page))\n' +
+      'text("hidden tools: " + ["browser_run_code", "browser_file_upload"].filter((name) => "mcp__browser__" + name in tools).length)'
+    const model = await scriptedModel(script)
+    const config = real.config.replace("http://127.0.0.1:9/v1", `http://127.0.0.1:${model.port}/v1`)
+    fs.writeFileSync(path.join(real.codexHome, "config.toml"), config)
+    const proxy = new OfficeProxy({ dir: tempDir, platform: "darwin", tools: {}, track: () => () => {}, closed: () => [], log: () => {} })
+    const lease = proxy.browserLease("real", parseGrant({ hosts: [], localhost: true }).grant)
+    const ws = path.join(root, "ws")
+    const { p } = await realServer(real, ws)
+    p.mcpHome = mcpFolder(fs.realpathSync(tempDir()), "real")
+    const asked: string[] = []
+    const heard: [string, any][] = []
+    const proc: CodexProcess = new CodexProcess({
+      command: [options.codex.run, "app-server", "--listen", "stdio://"],
+      cwd: ws,
+      env: threadEnv(options.env, p),
+      log: path.join(root, "codex.log"),
+      onNotification: (method, params) => void heard.push([method, params]),
+      onRequest: (id, method) => {
+        asked.push(method)
+        void proc.rpc?.replyError(id, -32601, "no").catch(() => {})
+      },
+      onExit() {},
+      environ: options.environ,
+      logLine() {},
+    })
+    try {
+      await proc.start()
+      const params = await employeeLoad(proc.rpc!, p, "opencorp-real", options.codex.install, {
+        browser: { install, runtime: process.execPath, route: await lease.route() },
+      })
+      const loaded = await proc.rpc!.request("thread/start", { ...params, ephemeral: true })
+      const threadId = (loaded as { thread: { id: string } }).thread.id
+      // Codex offers a server's tools once it has started.
+      type Listed = { data: { name: string; tools: Record<string, unknown> }[] }
+      await waitFor(
+        async () => {
+          const list = (await proc.rpc!.request("mcpServerStatus/list", { threadId, detail: "toolsAndAuthOnly" })) as Listed
+          return Object.keys(list.data.find((server) => server.name === "browser")?.tools ?? {}).length > 0
+        },
+        { timeout: 30_000, what: "the browser server's tools" },
+      )
+      await proc.rpc!.request("turn/start", { threadId, input: [{ type: "text", text: "Open my app." }] })
+      await waitFor(() => heard.some(([method]) => method === "turn/completed"), { timeout: 60_000, what: "the turn" })
+      const items = heard.filter(([method]) => method === "item/completed").map(([, params]) => params.item)
+      const call = items.find((item) => item.type === "mcpToolCall")
+      expect([call?.server, call?.tool, call?.status]).toEqual(["browser", "browser_navigate", "completed"])
+      const outputs = model.bodies.at(-1)!.input.filter((item: { type?: unknown }) => item.type === "custom_tool_call_output")
+      const output = JSON.stringify(outputs)
+      expect(output).toContain("the employee's app 7c1d")
+      expect(output).toContain("hidden tools: 0")
+      expect(asked).toEqual([])
+    } finally {
+      await proc.close(2000)
+      await lease.release()
+      await proxy.stop()
+      app.close()
+      model.close()
+    }
   },
   120_000,
 )
