@@ -961,6 +961,31 @@ function* checkMcpServers(repo: CompanyRepo): Iterable<RepoIssue> {
   }
 }
 
+/** A person granted `browser` uses a harness that gets its tools, Codex or Claude Code (a warning otherwise), and
+ *  their network reaches something: every host, a listed host, or loopback (an error otherwise, since the browser
+ *  could open no page). A warning each time: the browser works on macOS only. */
+function* checkBrowser(repo: CompanyRepo): Iterable<RepoIssue> {
+  for (const [handle, person] of sorted(repo.people)) {
+    if (!person.tools.includes("browser")) continue
+    const file = personPath(handle)
+    if (!person.tools.includes("codex") && !person.tools.includes("claude")) {
+      yield repoIssue(file, "person.browser_no_harness",
+        `@${handle} is granted browser, but uses neither Codex nor Claude Code, the only sessions that get its tools;`
+        + " add codex or claude to tools", "warning")
+    }
+    const network = person.permissions?.network ?? false
+    const reaches = typeof network === "object" ? (network.hosts ?? []).length > 0 || network.localhost === true : network
+    if (!reaches) {
+      yield repoIssue(file, "person.browser_nothing_to_reach",
+        `@${handle} is granted browser, but their network reaches nothing, so the browser can open no page; list the`
+        + " hosts they need, or set localhost: true to open the apps they run")
+    }
+    yield repoIssue(file, "person.browser_macos",
+      `browser works on macOS only: elsewhere @${handle}'s Codex and Claude Code sessions get no browser tools`,
+      "warning")
+  }
+}
+
 /** Each entry of a person's host list (`permissions.network.hosts`) parses (`parseGrant`): one that doesn't grants
  *  nothing. Warnings: a listed local or private literal reaches a service on the owner's machine or network,
  *  `localhost: true` reaches every loopback service on macOS, the proxy's port of every other session included; for a
@@ -1439,4 +1464,4 @@ function sopFlowProblems(ref: string, flow: ComposedFlow): [string, string][] {
 }
 
 const CHECKS: Check[] = [checkIdCase, checkLabels, checkManagers, checkCeo, checkGroups, checkPersonGroups, checkAssets,
-  checkFlows, checkSkills, checkProfiles, checkDevices, checkFolders, checkReads, checkMcpServers, checkNetwork, checkRules, checkSops]
+  checkFlows, checkSkills, checkProfiles, checkDevices, checkFolders, checkReads, checkMcpServers, checkBrowser, checkNetwork, checkRules, checkSops]
