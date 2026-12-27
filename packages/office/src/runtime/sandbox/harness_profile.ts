@@ -9,6 +9,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { type HostGrant, codexDomains, showRule } from "../../util/hosts.ts"
+import { BROWSER_HIDDEN_TOOLS, BROWSER_SERVER, type BrowserStart, browserServer } from "./browser.ts"
 import { MCP_CWD } from "./harness_temp.ts"
 import { boundSockets, hiddenPaths, socketRoots } from "./hidden.ts"
 import {
@@ -159,6 +160,11 @@ interface Checked {
  *  would load what they planted. Throws as `checkPermission` does, and when such a server needs that folder but `p`
  *  has none.
  *
+ *  With `browser`, the office's browser is a server of the thread too (`BROWSER_SERVER`, which the owner's config must
+ *  not define, since the two would merge): started in its own sandbox (`browserServer`), its files in `browser` in
+ *  `p.mcpHome`, and what it saves in `browser` in the thread's temp folder, where the employee's commands read it. Its
+ *  tools run unasked, but `BROWSER_HIDDEN_TOOLS`, which are off. Throws as `browserServer` does.
+ *
  *  Under a host list Codex's own proxy holds its commands to the list (`codexNetwork`), and only with its
  *  `network_proxy` feature on: without it they would reach every host, so the load also checks that it is
  *  (`codexFiltered`). */
@@ -169,7 +175,13 @@ export function codexThread(
     install,
     mcpServers = [],
     stdio = [],
-  }: { install: string; mcpServers?: readonly string[]; stdio?: readonly string[] },
+    browser,
+  }: {
+    install: string
+    mcpServers?: readonly string[]
+    stdio?: readonly string[]
+    browser?: Pick<BrowserStart, "install" | "runtime" | "route">
+  },
 ): { permissions: string; config: Record<string, unknown> } {
   // A `:` name is one of Codex's built-in profiles.
   if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`a Codex profile id is letters, digits, - and _; got ${id}`)
@@ -229,6 +241,20 @@ export function codexThread(
   if (started.length > 0) {
     const cwd = mcpCwd(p)
     for (const name of started) servers[name] = { cwd }
+  }
+  if (browser !== undefined) {
+    // Checked before the folders below are made: the temp folder must be empty when it is.
+    const cwd = mcpCwd(p)
+    const [dir, out] = [path.join(path.dirname(cwd), "browser"), path.join(c.tmpdir, "browser")]
+    for (const folder of [dir, out]) fs.mkdirSync(folder, { mode: 0o700 })
+    servers[BROWSER_SERVER] = {
+      ...browserServer({ ...browser, dir, out, ...(p.office ? { office: p.office } : {}) }),
+      cwd,
+      enabled: true,
+      disabled_tools: [...BROWSER_HIDDEN_TOOLS],
+      // Its tools ask no one: the server's own sandbox and its route hold it.
+      default_tools_approval_mode: "approve",
+    }
   }
   if (Object.keys(servers).length > 0) config.mcp_servers = servers
   // Codex's own web search reaches the web from the harness, outside the sandbox, where no host list holds it.

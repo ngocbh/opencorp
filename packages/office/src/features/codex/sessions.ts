@@ -53,6 +53,10 @@ import {
   removeFolder,
   sweepTemp,
 } from "../../runtime/sandbox/harness_temp.ts"
+import { type BrowserInstall, browserInstall } from "../../runtime/sandbox/browser.ts"
+import type { OfficeProxy } from "../../runtime/sandbox/proxy.ts"
+import { type SessionBrowser, SessionBrowsers } from "../../runtime/sandbox/session_browsers.ts"
+import { bunRuntime } from "../../platform.ts"
 import { harnessTemp, threadEnv } from "./thread.ts"
 import { copiesFolder, threadCodex } from "./install.ts"
 
@@ -70,6 +74,8 @@ export interface CodexOffice {
   readonly tools: Tools
   /** What every workspace must stay clear of. */
   readonly guards: SandboxOfficePaths
+  /** The office's proxy, which leases a browser's route; set after these sessions, so read when a thread loads. */
+  readonly proxy?: Partial<Pick<OfficeProxy, "browserLease">> | undefined
 }
 
 /** What `CodexSessions.launch` needs of a session. */
@@ -82,6 +88,8 @@ export type Prepared = {
   env: Record<string, string>
   permission: EmployeePermission
   install: string
+  /** The office's browser for this load, when the employee is granted one and it can start (`SessionBrowsers`). */
+  browser: SessionBrowser | null
 }
 
 /** How `CodexSessions` starts app-servers, how long it waits, and where its warnings go. */
@@ -95,6 +103,12 @@ export type CodexSessionsOptions = {
   /** The office's environment (default `process.env`), whose `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `XDG_CACHE_HOME`
    *  are read. */
   environ?: Record<string, string | undefined>
+  /** The platform (default this one's): the office's browser is macOS's only. */
+  platform?: NodeJS.Platform
+  /** The installed browser, or null for none (default `browserInstall` of the office's browser folder). */
+  browser?: () => BrowserInstall | null
+  /** The Bun that runs the browser's server (default this office's, `bunRuntime`). */
+  bun?: () => string
   closeGraceMs?: number
   stopWaitMs?: number
   endWaitMs?: number
@@ -123,6 +137,7 @@ export class CodexSessions implements SessionHarness {
   readonly #env: () => Record<string, string>
   readonly #tmpBase: string | undefined
   readonly #environ: Record<string, string | undefined>
+  readonly #browsers: SessionBrowsers
   readonly #live = new Map<string, CodexSession>()
   /** Set by `closeAll`: no session starts after office stop. */
   #closed = false
@@ -144,6 +159,17 @@ export class CodexSessions implements SessionHarness {
     this.endWaitMs = options.endWaitMs ?? END_WAIT_MS
     this.replyWaitMs = options.replyWaitMs ?? REPLY_WAIT_MS
     this.log = options.log ?? ((line) => console.error(line))
+    this.#browsers = new SessionBrowsers({
+      harness: "codex",
+      platform: options.platform ?? process.platform,
+      proxy: () => this.office.proxy,
+      install: options.browser ?? (() => browserInstall(office.paths.browser)),
+      installRoot: office.paths.browser,
+      runtime: options.bun ?? bunRuntime,
+      mcpRoot: () => this.#mcpRoot(),
+      ps: office.tools.ps,
+      log: (line) => this.log(line),
+    })
   }
 
   /** The live session `sessionId`, if it has one. */
@@ -496,6 +522,7 @@ export class CodexSessions implements SessionHarness {
     await Promise.all(
       live.map(async (session) => {
         await session.shutdown()
+        this.#browsers.end(session.sessionId)
         this.#dropTemp(session.sessionId)
       }),
     )
@@ -592,6 +619,7 @@ export class CodexSessions implements SessionHarness {
     }
     // An end wait that timed out mid turn leaves the turn id: an ended session runs no turn.
     const updated = this.store.updateSession(live.sessionId, { ...notWaiting(final), harness_turn_id: null })
+    this.#browsers.end(live.sessionId)
     this.#dropTemp(live.sessionId)
     live.tell(status)
     await this.hooks.notify("sessionEnded", updated)
@@ -602,6 +630,8 @@ export class CodexSessions implements SessionHarness {
    *  process is gone. */
   #sweep(): void {
     const ours = (name: string) => !this.#live.has(name) && this.store.getSession(name) !== undefined
+    // Before their folders go: the Chromium of a session whose app-server the last office didn't close.
+    this.#browsers.sweep((folder) => this.#live.has(folder))
     for (const [what, root] of [
       ["temp", () => harnessTemp(this.#tmpBase)],
       ["MCP", () => this.#mcpRoot()],
@@ -637,7 +667,8 @@ export class CodexSessions implements SessionHarness {
    *  private temp folder as TMPDIR (`/tmp/opencorp-<uid>/codex/<session>`); and the employee's permission over that
    *  folder, the fence beside it, the folder's git root, the harnesses' own config folders where the office's
    *  environment sets them apart, and, when they may use MCP servers, a fresh MCP folder of the session's in the
-   *  office's home, where those start.
+   *  office's home, where those start; and the office's browser, when they are granted one (`SessionBrowsers`), which
+   *  takes that MCP folder too.
    *  Codex as it will run is checked first (`checkCodexInstall`), since it runs as the owner. Throws `CodexMissing`
    *  with no Codex, and as the checks do. */
   async prepare(live: Pick<Launchable, "sessionId" | "cwd">): Promise<Prepared> {
@@ -653,7 +684,11 @@ export class CodexSessions implements SessionHarness {
       harnessHomes: harnessHomes(this.#environ),
       tempRoot: path.dirname(root),
     })
-    if ((permission.allowedMcp ?? []).length > 0) permission.mcpHome = mcpFolder(this.#mcpRoot(), live.sessionId)
+    const person = this.store.getSession(live.sessionId)!.person
+    const browser = await this.#browsers.start(live.sessionId, person, permission)
+    if ((permission.allowedMcp ?? []).length > 0 || browser !== null) {
+      permission.mcpHome = mcpFolder(this.#mcpRoot(), live.sessionId)
+    }
     const codex = await threadCodex(
       permission,
       { run: command[0]!, install: nativeCodex(command[0]!).install },
@@ -661,7 +696,7 @@ export class CodexSessions implements SessionHarness {
       this.log,
     )
     const env = threadEnv(this.#env(), permission)
-    return { command: [codex.run, ...command.slice(1)], env, permission, install: codex.install }
+    return { command: [codex.run, ...command.slice(1)], env, permission, install: codex.install, browser }
   }
 
   /** The session's employee's permission for one harness thread in its folder, from the people at the session's

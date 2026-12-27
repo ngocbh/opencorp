@@ -13,7 +13,9 @@ import {
   harnessPath,
 } from "../../runtime/sandbox/harness_profile.ts"
 import { fenceIn, freshFolder, harnessRoot, removeFolder } from "../../runtime/sandbox/harness_temp.ts"
+import { BROWSER_SERVER } from "../../runtime/sandbox/browser.ts"
 import { UnsafeProfile, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
+import type { SessionBrowser } from "../../runtime/sandbox/session_browsers.ts"
 import { runCommand } from "../../runtime/service/launch.ts"
 import { APP_SERVER_ARGS, CodexProcess, CodexStartError, threadLoad } from "../../tools/codex/codex.ts"
 import { type JsonRpc, RpcClosed, RpcError, nameOf } from "../../tools/codex/rpc.ts"
@@ -124,12 +126,26 @@ export async function ownerConfig(
 
 /** The `thread/start` (or `thread/resume`) params of a thread in `p.workspace` under `p`, with profile `id`: every MCP
  *  server the owner's config defines (`ownerConfig`) turned off but those `p` allows, each of those Codex starts as a
- *  program started in the office's empty folder, and `install` read (`codexThread`). Rejects when the config can't be
+ *  program started in the office's empty folder, and `install` read (`codexThread`). With `browser`, the office's
+ *  browser is a server of the thread too, unless the owner's config defines one by its name: then `noBrowser` hears
+ *  why. Rejects when the config can't be
  *  read, since a server left on would run as the owner; throws `ProjectConfigLoads`, `ProxySettingsMerge`, and as
  *  `codexThread` does. */
-export async function employeeLoad(rpc: JsonRpc, p: EmployeePermission, id: string, install: string) {
+export async function employeeLoad(
+  rpc: JsonRpc,
+  p: EmployeePermission,
+  id: string,
+  install: string,
+  { browser, noBrowser }: { browser?: SessionBrowser; noBrowser?: (why: string) => void } = {},
+) {
   const { mcpServers, stdio } = await ownerConfig(rpc, p.workspace, { filtered: codexFiltered(p) })
-  return threadLoad(p.workspace, codexThread(p, id, { install, mcpServers, stdio }))
+  // Codex merges an override into a server the owner's config defines, key by key.
+  const taken = browser !== undefined && mcpServers.includes(BROWSER_SERVER)
+  if (taken) {
+    noBrowser?.(`your Codex config defines an MCP server named ${BROWSER_SERVER}, which the office's would merge with`)
+  }
+  const mine = browser === undefined || taken ? {} : { browser }
+  return threadLoad(p.workspace, codexThread(p, id, { install, mcpServers, stdio, ...mine }))
 }
 
 /** Throws `UnsafeProfile` unless Codex's answer to a load (`thread/start`, `thread/resume`) says the thread runs as
