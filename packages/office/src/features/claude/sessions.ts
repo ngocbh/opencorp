@@ -44,7 +44,7 @@ import {
   sweepTemp,
 } from "../../runtime/sandbox/harness_temp.ts"
 import { type BrowserInstall, browserInstall } from "../../runtime/sandbox/browser.ts"
-import { SessionBrowsers } from "../../runtime/sandbox/session_browsers.ts"
+import { SessionBrowsers, browserNote } from "../../runtime/sandbox/session_browsers.ts"
 import type { HostAnswer, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
 import { bunRuntime } from "../../platform.ts"
 import { type OfficePaths as SandboxOfficePaths, UnsafeProfile, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
@@ -493,7 +493,11 @@ export class ClaudeSessions {
       claude: install.run,
       configDir,
       claudeJson: config,
-      prompt: live.instrument.instructions,
+      // With a browser, what it reaches, since a refused host shows it only a connection error.
+      prompt:
+        browser === null || permission.network === false
+          ? live.instrument.instructions
+          : `${live.instrument.instructions}\n\n${browserNote(live.person, permission.network)}`,
       // Beside its temp folder, never in it: its commands can neither read nor write this one.
       promptDir: freshFolder(root, `${live.sessionId}.prompt`),
       ...(browser === null ? {} : { browser }),

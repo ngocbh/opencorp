@@ -81,6 +81,11 @@ test("an employee granted browser gets the office's browser server in their Code
   expect(config.outputDir).toBe(path.join(tmp, "browser"))
   expect(load!.config.permissions[`opencorp-${sid}`].filesystem[folder]).toBeUndefined()
   expect(JSON.stringify(h.fake.calls("thread/start"))).not.toContain("the-route-token")
+  // Codex is told what its browser reaches.
+  expect(load!.developerInstructions).toStartWith("You have a browser: the browser tools.")
+  expect(load!.developerInstructions).toEndWith(
+    "It reaches every host but the office's own ports on this machine, and opens no file:// address.",
+  )
   expect(h.lines).toEqual([])
 
   await h.sessions.end(sid)

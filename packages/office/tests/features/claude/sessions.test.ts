@@ -254,6 +254,12 @@ test("an employee granted browser gets the office's browser server on macOS, san
   expect(config.browser.launchOptions.proxy.password).toBe("the-route-token")
   expect(config.outputDir).toBe(path.join(start!.env!.TMPDIR!, "browser"))
   expect(start!.argv!.join("\n") + JSON.stringify(start!.env)).not.toContain("the-route-token")
+  // Claude Code is told what its browser reaches, after who its speakers are.
+  expect(start!.appended).toContain("Two people write to you in this session")
+  expect(start!.appended).toContain(
+    "It reaches only what @minh's host list does: example.com, and apps on this machine's localhost.",
+  )
+  expect(start!.appended).toContain("permissions.network.hosts in people/minh/person.yaml")
 
   // A second start of its Claude Code, after the idle stop, is on the same lease.
   await h.sessions.prompt(id, "Open the app.", { by: "minh" })
