@@ -214,7 +214,8 @@ export class OfficeProxy {
   /** `session`'s lease for its browser, which reaches what the person's commands do: `grant`'s hosts, every loopback
    *  port too with its `localhost` (a command reaches those directly, past the proxy), or with no grant (`null`,
    *  `network: true`) every host. Never the office's own ports on this machine (`ProxyOptions.closed`), and never
-   *  asked about: a host off the list is refused. macOS only; elsewhere `route` rejects `NoRoute`. */
+   *  asked about: a host off the list is refused. On Linux its namespace has the bridge and no forward: the browser
+   *  loads a loopback page through the proxy, as it loads every host. */
   browserLease(session: string, grant: HostGrant | null): Lease {
     return this.#lease({ session, grant, browser: true, ask: undefined, listeners: new Set(), asking: new Set() })
   }
@@ -275,7 +276,6 @@ export class OfficeProxy {
     if (this.#stopped) throw new NoRoute("the office proxy has stopped")
     const token = randomBytes(32).toString("base64url")
     if (this.#platform === "darwin") return this.#ownPort(claim, token)
-    if (claim.browser) throw new NoRoute(`no browser route on platform ${JSON.stringify(this.#platform)}`)
     if (this.#platform.startsWith("linux")) return this.#ownNamespace(claim, token, lost)
     throw new NoRoute(`no office proxy for platform ${JSON.stringify(this.#platform)}`)
   }
@@ -308,8 +308,9 @@ export class OfficeProxy {
       return cantListen(error)
     })
     if (this.#stopped) throw new NoRoute("the office proxy has stopped")
-    // A browser's route, the only one without a grant, is refused before this.
-    const held = await this.#holder(claim.session, claim.grant!, token, shared.path, lost)
+    // A browser reaches loopback through the proxy, which decides each port, so its namespace forwards none.
+    const forwarded = claim.browser ? null : claim.grant
+    const held = await this.#holder(claim.session, forwarded, token, shared.path, lost)
     this.#tokens.set(token, claim)
     return {
       route: held.route,
@@ -418,10 +419,10 @@ export class OfficeProxy {
   }
 
   /** Starts `session`'s namespace holder and waits for it to say it is ready; `NoRoute` if it doesn't. */
-  async #holder(session: string, grant: HostGrant, token: string, socket: string, lost: () => void): Promise<Held> {
+  async #holder(session: string, grant: HostGrant | null, token: string, socket: string, lost: () => void): Promise<Held> {
     const { tools, track, log } = this.#options
-    const targets = loopbackTargets(grant)
-    const listed = loopbackPorts(grant)
+    const targets = grant === null ? [] : loopbackTargets(grant)
+    const listed = grant === null ? [] : loopbackPorts(grant)
     let bridge = BRIDGE_PORT
     while (listed.includes(bridge)) bridge += 1
     const auth = path.join(path.dirname(socket), `${randomBytes(8).toString("hex")}.auth`)

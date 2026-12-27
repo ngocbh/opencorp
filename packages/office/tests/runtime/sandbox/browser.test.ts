@@ -1,5 +1,5 @@
-/** The office's browser: what a start writes, and, where this Mac has Playwright's headless shell, the real server in
- *  its sandbox behind the real office proxy. */
+/** The office's browser: what a start writes, and, where this machine has Playwright's headless shell, the real
+ *  server in its sandbox behind the real office proxy. */
 import { afterEach, expect, test } from "bun:test"
 import { spawn } from "node:child_process"
 import fs from "node:fs"
@@ -14,11 +14,14 @@ import {
   PLAYWRIGHT_VERSION,
   browserInstall,
   browserServer,
+  headlessShell,
   reapBrowsers,
 } from "../../../src/runtime/sandbox/browser.ts"
-import { OfficeProxy, type Route } from "../../../src/runtime/sandbox/proxy.ts"
+import { HOLDER_TOOLS, OfficeProxy, type Route } from "../../../src/runtime/sandbox/proxy.ts"
+import { resolveTools } from "../../../src/runtime/service/programs.ts"
 import { parseGrant } from "../../../src/util/hosts.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
+import { sandboxAvailable } from "./helpers.ts"
 
 const stops: (() => Promise<void> | void)[] = []
 afterEach(async () => {
@@ -28,17 +31,17 @@ afterEach(async () => {
 const ROUTE: Route = { session: "s1", token: "the-route-token", port: 41234, join: null }
 
 /** A browser install laid out in a temp folder: a `playwright-core` of `version` naming build `1217`, and that build
- *  for arm64. */
-function fakeInstall(version = PLAYWRIGHT_VERSION): string {
+ *  as Playwright unpacks it at `shell` (a Mac's arm64 one by default). */
+function fakeInstall(version = PLAYWRIGHT_VERSION, shell = "chrome-headless-shell-mac-arm64/chrome-headless-shell"): string {
   const root = fs.realpathSync(tempDir())
   const pw = path.join(root, "node_modules", "playwright-core")
   fs.mkdirSync(pw, { recursive: true })
   fs.writeFileSync(path.join(pw, "package.json"), JSON.stringify({ version }))
   const browsers = [{ name: "chromium", revision: "9" }, { name: "chromium-headless-shell", revision: "1217" }]
   fs.writeFileSync(path.join(pw, "browsers.json"), JSON.stringify({ browsers }))
-  const build = path.join(root, "builds", "chromium_headless_shell-1217", "chrome-headless-shell-mac-arm64")
-  fs.mkdirSync(build, { recursive: true })
-  fs.writeFileSync(path.join(build, "chrome-headless-shell"), "")
+  const file = path.join(root, "builds", "chromium_headless_shell-1217", shell)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, "")
   return root
 }
 
@@ -52,21 +55,36 @@ function folders(): { dir: string; out: string } {
 
 test("an install is the pinned playwright-core and the headless shell its browsers.json names, for this CPU", () => {
   const root = fakeInstall()
-  const found = browserInstall(root, "arm64")
+  const found = browserInstall(root, "arm64", "darwin")
   expect(found).toEqual({
     playwright: path.join(root, "node_modules", "playwright-core"),
     builds: path.join(root, "builds"),
   })
   // The build is another CPU's, the package another version, or nothing is there.
-  expect(browserInstall(root, "x64")).toBeNull()
-  expect(browserInstall(fakeInstall("1.58.0"), "arm64")).toBeNull()
-  expect(browserInstall(fs.realpathSync(tempDir()), "arm64")).toBeNull()
+  expect(browserInstall(root, "x64", "darwin")).toBeNull()
+  expect(browserInstall(fakeInstall("1.58.0"), "arm64", "darwin")).toBeNull()
+  expect(browserInstall(fs.realpathSync(tempDir()), "arm64", "darwin")).toBeNull()
+})
+
+test("an install's headless shell is where Playwright unpacks it for the platform and CPU, and nowhere on another", () => {
+  const arm = fakeInstall(PLAYWRIGHT_VERSION, "chrome-linux/headless_shell")
+  const intel = fakeInstall(PLAYWRIGHT_VERSION, "chrome-headless-shell-linux64/chrome-headless-shell")
+  expect(headlessShell(arm, "arm64", "linux")).toBe(
+    path.join(arm, "builds", "chromium_headless_shell-1217", "chrome-linux", "headless_shell"),
+  )
+  expect(browserInstall(intel, "x64", "linux")).toEqual({
+    playwright: path.join(intel, "node_modules", "playwright-core"),
+    builds: path.join(intel, "builds"),
+  })
+  expect(browserInstall(arm, "x64", "linux")).toBeNull()
+  expect(browserInstall(arm, "arm64", "darwin")).toBeNull()
+  expect(browserInstall(intel, "x64", "win32")).toBeNull()
 })
 
 test("a start runs the server in sandbox-exec with a clean environment, and keeps the route's token in its private config", () => {
-  const install = browserInstall(fakeInstall(), "arm64")!
+  const install = browserInstall(fakeInstall(), "arm64", "darwin")!
   const { dir, out } = folders()
-  const server = browserServer({ dir, out, install, runtime: process.execPath, route: ROUTE })
+  const server = browserServer({ dir, out, install, runtime: process.execPath, route: ROUTE, platform: "darwin" })
   const tmp = path.join(dir, "tmp")
   const runtime = fs.realpathSync(process.execPath)
   expect(server.command).toBe("/bin/sh")
@@ -116,9 +134,9 @@ test("a start runs the server in sandbox-exec with a clean environment, and keep
 })
 
 test("the profile opens the proxy's port and loopback TCP, and no other network; writes only the two folders", () => {
-  const install = browserInstall(fakeInstall(), "arm64")!
+  const install = browserInstall(fakeInstall(), "arm64", "darwin")!
   const { dir, out } = folders()
-  browserServer({ dir, out, install, runtime: process.execPath, route: ROUTE })
+  browserServer({ dir, out, install, runtime: process.execPath, route: ROUTE, platform: "darwin" })
   const profile = fs.readFileSync(path.join(dir, "profile.sb"), "utf8")
   expect(profile).toStartWith("(version 1)\n(deny default)")
   expect(profile).not.toContain(ROUTE.token)
@@ -139,10 +157,93 @@ test("the profile opens the proxy's port and loopback TCP, and no other network;
 })
 
 test("a start refuses a private folder it was started in before", () => {
-  const install = browserInstall(fakeInstall(), "arm64")!
+  const install = browserInstall(fakeInstall(), "arm64", "darwin")!
   const { dir, out } = folders()
-  browserServer({ dir, out, install, runtime: process.execPath, route: ROUTE })
-  expect(() => browserServer({ dir, out, install, runtime: process.execPath, route: ROUTE })).toThrow("EEXIST")
+  const start = { dir, out, install, runtime: process.execPath, route: ROUTE, platform: "darwin" }
+  browserServer(start)
+  expect(() => browserServer(start)).toThrow("EEXIST")
+})
+
+const LINUX_ROUTE: Route = { ...ROUTE, port: 3128, join: { pid: 4242, nsenter: "/usr/bin/nsenter" } }
+
+test("on Linux a start joins the route's namespace and runs the server in bubblewrap, with the seccomp filter and a clean environment", () => {
+  const install = browserInstall(fakeInstall(), "arm64", "darwin")!
+  const { dir, out } = folders()
+  const filter = { program: Buffer.from("the filter"), problem: null }
+  const server = browserServer({ dir, out, install, runtime: process.execPath, route: LINUX_ROUTE, platform: "linux", filter })
+  const tmp = path.join(dir, "tmp")
+  const runtime = fs.realpathSync(process.execPath)
+  const [launcher, config, seccomp] = ["launcher.cjs", "config.json", "seccomp.bpf"].map((name) => path.join(dir, name))
+  expect(fs.readFileSync(seccomp!, "utf8")).toBe("the filter")
+  expect(server.command).toBe("/bin/sh")
+  const bwrap = server.args.indexOf("bwrap")
+  expect(server.args.slice(0, bwrap + 1)).toEqual([
+    "-c",
+    'exec 9<"$1" || exit 1; shift; exec "$@"',
+    "opencorp-browser",
+    seccomp!,
+    "/usr/bin/env",
+    "-i",
+    "PATH=/usr/bin:/bin",
+    `HOME=${tmp}`,
+    `TMPDIR=${tmp}`,
+    `PLAYWRIGHT_BROWSERS_PATH=${install.builds}`,
+    "BUN_BE_BUN=1",
+    "/usr/bin/nsenter",
+    "-U",
+    "-n",
+    "--preserve-credentials",
+    "-t",
+    "4242",
+    "--",
+    "bwrap",
+  ])
+  const mounts = server.args.slice(bwrap + 1, server.args.indexOf("--", bwrap))
+  // Its own network is the namespace it joined, so bubblewrap makes none and shares none.
+  expect(mounts).not.toContain("--unshare-net")
+  expect(mounts).not.toContain("--share-net")
+  expect(mounts.slice(0, 8)).toEqual([
+    "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--new-session",
+    "--seccomp", "9",
+  ])
+  const bound = (flag: string) => mounts.flatMap((arg, at) => (arg === flag ? [mounts[at + 1]!] : []))
+  // Written: the two folders. What the server could leave in `out` for a harness to load is held read-only.
+  expect(bound("--bind")).toEqual([tmp, out])
+  expect(bound("--ro-bind")).toEqual([".git", ".codex", ".agents", ".claude"].map((name) => path.join(out, name)))
+  for (const read of [runtime, install.playwright, install.builds, launcher!, config!]) {
+    expect(bound("--ro-bind-try")).toContain(read)
+  }
+  expect(bound("--ro-bind-try")).not.toContain(dir)
+  expect(server.args.slice(server.args.indexOf("--", bwrap) + 1)).toEqual([
+    "/bin/sh",
+    "-c",
+    'cd -- "$1" || exit 1; shift; exec "$@"',
+    "opencorp-browser",
+    tmp,
+    runtime,
+    "--no-install",
+    "--no-env-file",
+    "--config=/dev/null",
+    launcher!,
+    "--config",
+    config!,
+    "--no-sandbox",
+  ])
+  expect(JSON.stringify(server)).not.toContain(ROUTE.token)
+  for (const file of [launcher!, config!, seccomp!]) expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+  expect(JSON.parse(fs.readFileSync(config!, "utf8")).browser.launchOptions.proxy.server).toBe("http://127.0.0.1:3128")
+})
+
+test("on Linux a machine with no seccomp filter starts the server without one, and a route with no namespace is refused", () => {
+  const install = browserInstall(fakeInstall(), "arm64", "darwin")!
+  const filter = { program: null, problem: "this kernel has no seccomp" }
+  const one = folders()
+  const server = browserServer({ ...one, install, runtime: process.execPath, route: LINUX_ROUTE, platform: "linux", filter })
+  expect(server.command).toBe("/usr/bin/env")
+  expect(server.args).not.toContain("--seccomp")
+  expect(fs.existsSync(path.join(one.dir, "seccomp.bpf"))).toBe(false)
+  const start = { ...folders(), install, runtime: process.execPath, route: ROUTE, platform: "linux", filter }
+  expect(() => browserServer(start)).toThrow("needs its session's network namespace")
 })
 
 test("reaping kills the processes whose profile folder lies in the office's folder, but a spared session's", async () => {
@@ -165,9 +266,15 @@ test("reaping kills the processes whose profile folder lies in the office's fold
   expect(reapBrowsers(under, "ps")).toEqual([])
 })
 
-/** This Mac's Playwright, as the web app's tests install it: the package the repo pins and the owner's build cache;
- *  null where either is missing. */
+/** A real Playwright for the tests below. On a Mac, as the web app's tests install it: the package the repo pins and
+ *  the owner's build cache. On Linux, the install `OPENCORP_TEST_BROWSER` names (a folder `opencorp browser install`
+ *  filled), where the sandbox and the route's programs are there too. Null where any is missing. */
 function realParts(): { core: string; cache: string } | null {
+  if (process.platform === "linux") {
+    const root = process.env.OPENCORP_TEST_BROWSER
+    if (root === undefined || !sandboxAvailable() || HOLDER_TOOLS.some((name) => TOOLS[name] === undefined)) return null
+    return { core: path.join(root, "node_modules", "playwright-core"), cache: path.join(root, "builds") }
+  }
   if (process.platform !== "darwin") return null
   try {
     const app = path.resolve(import.meta.dir, "../../../../app")
@@ -179,6 +286,9 @@ function realParts(): { core: string; cache: string } | null {
     return null
   }
 }
+
+/** The route's programs on this machine. */
+const TOOLS = resolveTools({ PATH: process.env.PATH })
 
 /** `parts` linked into a temp folder as an install. */
 function realInstall(parts: { core: string; cache: string }): BrowserInstall | null {
@@ -259,8 +369,8 @@ test.skipIf(parts === null)(
     const other = await origin("<title>not theirs</title>")
     const proxy = new OfficeProxy({
       dir: tempDir,
-      platform: "darwin",
-      tools: {},
+      platform: process.platform,
+      tools: TOOLS,
       track: () => () => {},
       closed: () => [other],
       log: () => {},
@@ -284,7 +394,8 @@ test.skipIf(parts === null)(
     const escaped = await server.call("browser_run_code", {
       code: `async (page) => { const p = page.constructor.constructor("return process")(); try { return "READ " + p.mainModule.require("fs").readFileSync(${JSON.stringify(secret)}, "utf8") } catch (e) { return "refused " + e.code } }`,
     })
-    expect(escaped).toContain("refused EPERM")
+    // Seatbelt refuses the read; in bubblewrap the file isn't there.
+    expect(escaped).toContain(process.platform === "darwin" ? "refused EPERM" : "refused ENOENT")
     expect(escaped).not.toContain("the owner's secret")
 
     await server.call("browser_navigate", { url: `http://localhost:${app}/` })
