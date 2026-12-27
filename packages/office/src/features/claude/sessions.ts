@@ -522,7 +522,7 @@ export class ClaudeSessions {
     const lease = this.office.proxy?.browserLease
     if (lease === undefined) return none("the office proxy isn't running")
     const install = this.#browser()
-    if (install === null) return none(`no browser is installed in ${this.office.paths.browser}`)
+    if (install === null) return none(`no browser is installed in ${this.office.paths.browser}; run \`opencorp browser install\``)
     // One the session already holds was killed with its Claude Code: nothing of it may outlive this start.
     this.#reap(live.sessionId)
     let held = this.#routes.get(live.sessionId)

@@ -296,7 +296,7 @@ test("an employee granted browser gets none, and the log says why, off macOS, wi
   Object.assign(h.office, { proxy: browserProxy().proxy })
   const { id } = await started(h)
   expect(h.lines).toEqual([
-    `claude session ${id}: @minh is granted browser but gets none: no browser is installed in ${h.office.paths.browser}`,
+    `claude session ${id}: @minh is granted browser but gets none: no browser is installed in ${h.office.paths.browser}; run \`opencorp browser install\``,
   ])
 })
 
