@@ -113,6 +113,12 @@ async function click(app: App, text: string) {
   await app.setup.mockMouse.click(rows[y]!.indexOf(text), y)
 }
 
+/** Clicks waiting thread `name` in the bar: the chat's card of its question names it too. */
+const clickWaiting = async (app: App, name: string) => {
+  await app.until((f) => f.includes(`? ${name}`))
+  await click(app, `? ${name}`)
+}
+
 const posts = (fake: FakeOffice, path: string) => fake.requests.filter((r) => r.method === "POST" && r.path === path)
 
 test("the picker lists the chat's threads with how each stands, a paused one with its note; ctrl+a shows the finished ones; an SOP thread at work takes ctrl+d", async () => {
@@ -464,7 +470,7 @@ test("a question to the viewer shows as its card in the pane, with no chat about
   const q = fake.addQuestion({ session_id: t.id, question: "Which database?", addressee: "kai", addressee_session: "01JB0000000000000000ASKT00" })
   const app = await boot(fake, chat.id)
   try {
-    await click(app, "ask r1")
+    await clickWaiting(app, "ask r1")
     let f = await app.until((f) => pane(f).includes("@minh asks: Which database? · waiting on @kai"))
     expect(pane(f)).toContain("ctrl+t answer it myself")
     // Nothing for the viewer to answer yet: the box takes messages.
@@ -501,7 +507,7 @@ test("a thread's card keeps what was typed and selected on it as the office come
   const answers = (id: string) => posts(fake, `/questions/${id}/answer`).map((r) => r.body)
   const app = await boot(fake, chat.id)
   try {
-    await click(app, "ask r1")
+    await clickWaiting(app, "ask r1")
     await app.until((f) => pane(f).includes("enter submit"))
     await app.input.typeText("Post")
     await app.until((f) => pane(f).includes("Post"))

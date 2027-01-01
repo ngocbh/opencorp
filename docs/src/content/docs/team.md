@@ -375,8 +375,8 @@ Click a thread in the bar, or pick it, to open it in [the pane](/instruments/#th
 
 - its run, node by node as it runs, with each node's kind; the open node and the newest also show their inputs and
   outputs, and an agent's model calls with their tool calls. Click a node to show or hide its own;
-- a card for each of its questions to you, and its Codex and Claude Code sessions', answered there, and a line for each waiting on someone else, such as
-  `@minh asks: Which db? · waiting on @kai`;
+- a card for each of its questions to you, and its Codex and Claude Code sessions', answered there, and a line for each
+  waiting on someone else, such as `@minh asks: Which db? · waiting on @kai`;
 - a box that sends to its inbox of messages while it runs, when its flow has one. An ask thread has none;
 - its result once it ends.
 
