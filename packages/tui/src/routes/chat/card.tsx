@@ -7,7 +7,7 @@ import { errorMessage } from "../../util/error"
 import { personLabel } from "../../util/transcript"
 import { useToast } from "../../ui/toast"
 import { useTuiConfig } from "../../config"
-import { useBindings } from "../../keymap"
+import { useBindings, useCommandShortcut } from "../../keymap"
 import { useDialog } from "../../ui/dialog"
 import { buildAnswer, cardModel } from "./answer"
 import { showRefusal } from "./refusal"
@@ -30,6 +30,10 @@ export function QuestionCard(props: {
   onChat?: () => void
   /** False where Esc on the card doesn't stop the asker: an SOP thread's, whose stop only answers it. */
   stoppable?: boolean
+  /** The SOP thread that asks, when the card shows in the chat it was started from. */
+  thread?: string
+  /** Where ctrl+t gives the keys, for its hint, when the card shows over a prompt that stays. */
+  focusLabel?: string
   /** Called when the card closes under the owner's typing without their answer or stop from here (the run restarted,
    *  or it was answered elsewhere): the rest of their line must go nowhere. */
   onLost?: () => void
@@ -39,6 +43,7 @@ export function QuestionCard(props: {
   const { theme } = useTheme()
   const tuiConfig = useTuiConfig()
   const dialog = useDialog()
+  const focusKey = useCommandShortcut("session.card.focus")
 
   // The card stays mounted while its question is replaced by a newer copy (a reconnect re-reads
   // it); keep the last copy for the moment the question goes before the card does.
@@ -84,7 +89,8 @@ export function QuestionCard(props: {
   const stoppable = createMemo(() => props.stoppable !== false && mine() && question().source !== "ask")
   const context = createMemo(() => {
     const item = workItem()
-    const asks = item ? `${asker()} asks · work item "${item.title}"` : `${asker()} asks`
+    const from = props.thread ? `${display(props.thread)} · ` : ""
+    const asks = `${from}${asker()} asks${item ? ` · work item "${item.title}"` : ""}`
     const note = question().fallback_note
     return note ? `${asks} · ${display(note)}` : asks
   })
@@ -221,7 +227,10 @@ export function QuestionCard(props: {
         // Ctrl+C on an empty box, or off the box, leaves the view as it does in the chat; it never stops the question.
         ...leaveBindings(tuiConfig.keybinds.get("app.exit")),
       ]}
-      hints={stoppable() ? [{ key: "esc", label: `stop ${asker()}` }] : []}
+      hints={[
+        ...(stoppable() ? [{ key: "esc", label: `stop ${asker()}` }] : []),
+        ...(props.focusLabel ? [{ key: focusKey(), label: props.focusLabel }] : []),
+      ]}
       notice={confirming() ? `Stop ${asker()}? y/N` : undefined}
       // A dialog over the card has the keys, as over a Codex card: a digit typed in the palette picks nothing here.
       enabled={!confirming() && dialog.stack.length === 0}

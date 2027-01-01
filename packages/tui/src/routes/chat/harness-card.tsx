@@ -30,8 +30,8 @@ export function HarnessCard(props: {
   asker?: string
   /** Called when Esc interrupts the session, before the office is asked to. */
   onInterrupt?: () => void
-  /** Where ctrl+t gives the keys, for its hint: the prompt unless given. */
-  focusLabel?: string
+  /** Where ctrl+t gives the keys, for its hint: the prompt unless given, and no hint when null. */
+  focusLabel?: string | null
   /** Called when the card closes under the owner's typing without their answer from here (Codex stopped waiting, or
    *  it was answered elsewhere): the rest of their line must go nowhere. */
   onLost?: () => void
@@ -117,7 +117,10 @@ export function HarnessCard(props: {
           // Ctrl+C on an empty box, or off the box, leaves the view as it does in the chat.
           ...leaveBindings(tuiConfig.keybinds.get("app.exit")),
         ]}
-        hints={[...(canInterrupt() ? [{ key: "esc", label: "interrupt Codex" }] : []), { key: focusKey(), label: props.focusLabel ?? "prompt" }]}
+        hints={[
+          ...(canInterrupt() ? [{ key: "esc", label: "interrupt Codex" }] : []),
+          ...(props.focusLabel === null ? [] : [{ key: focusKey(), label: props.focusLabel ?? "prompt" }]),
+        ]}
         onSubmit={(answers) => {
           const m = model()
           const req = m && buildAnswer(m, answers)

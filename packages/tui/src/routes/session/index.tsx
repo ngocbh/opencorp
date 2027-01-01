@@ -83,6 +83,7 @@ import {
   OfficeError,
   OfficeUnavailable,
   statusLabel,
+  threadLabel,
   type OfficeState,
 } from "@opencorp/client"
 import { answerShown } from "../chat/answer"
@@ -94,7 +95,16 @@ import { display } from "../../util/printable"
 import { useLocal } from "../../context/local"
 import { Composer } from "./composer"
 import { useCancelBackground } from "./background"
-import { busyCounts, busyTab, childState, familyQuestions, HARNESS_TITLE, harnessFamily } from "./composer/tabs"
+import {
+  busyCounts,
+  busyTab,
+  childState,
+  familyQuestions,
+  HARNESS_TITLE,
+  harnessFamily,
+  threadWaits,
+} from "./composer/tabs"
+import { pauseNote, threadName } from "./threads"
 import { addressedTo, sessionOwner, speakerLabel } from "./speakers"
 import { NoteLine } from "./note-line"
 import { ThreadBar } from "./thread-bar"
@@ -274,12 +284,20 @@ export function Session(props: SessionProps) {
   const session = createMemo(() => office.state.sessions.find((s) => s.id === props.sessionID))
   // Who this TUI acts as: who the office said, else the session's owner.
   const me = createMemo(() => office.person ?? sessionOwner(session(), office.state.ceo))
+  // The SOP threads started from this chat that are still going, with what each waits on.
+  const waits = createMemo(() => threadWaits(office.state, props.sessionID))
+  const questions = createMemo(() => [
+    ...familyQuestions(office.state, props.sessionID),
+    ...waits().flatMap((wait) => wait.questions),
+  ])
+  // Those of the thread whose pane is open, where its cards are answered: here each is a line.
+  const inPane = createMemo(() => waits().find((wait) => wait.thread.id === props.visibleID)?.questions ?? [])
   // The open cards here that this TUI's person answers: this session's own first, then, in a chat, its Codex and
-  // Claude Code sessions'. The rest wait on someone else, and show as one line each (`elsewhere`).
-  const cards = createMemo(() => familyQuestions(office.state, props.sessionID).filter((q) => addressedTo(q, me())))
-  const elsewhere = createMemo(() =>
-    familyQuestions(office.state, props.sessionID).filter((q) => !addressedTo(q, me())),
-  )
+  // Claude Code sessions', then its SOP threads'. The rest wait on someone else, and show as one line each
+  // (`elsewhere`).
+  const cards = createMemo(() => questions().filter((q) => addressedTo(q, me()) && !inPane().includes(q)))
+  const elsewhere = createMemo(() => questions().filter((q) => !addressedTo(q, me())))
+  const answeredInPane = createMemo(() => inPane().filter((q) => addressedTo(q, me())))
   // The first question waiting on someone else that this TUI's person may answer themselves: one asked by a session
   // they own.
   const takeable = createMemo(() => {
@@ -292,8 +310,8 @@ export function Session(props: SessionProps) {
   const codex = createMemo(() => session()?.harness === "codex")
   // A Codex or Claude Code session: a harness of its own, which takes a message mid-turn into the running turn.
   const harnessed = createMemo(() => session()?.harness === "codex" || session()?.harness === "claude")
-  // The cards above a prompt that stays: a Codex session's own, or a chat's Codex sessions', shown in the chat as in
-  // their own view.
+  // The cards above a prompt that stays: a Codex session's own, or a chat's Codex sessions' and SOP threads', shown in
+  // the chat as in their own view.
   const stacked = createMemo(() => (harnessed() ? cards() : cards().filter((q) => q.session_id !== props.sessionID)))
   // The chat's own cards, which take the prompt's place in turn.
   const own = createMemo(() => (harnessed() ? [] : cards().filter((q) => q.session_id === props.sessionID)))
@@ -322,6 +340,9 @@ export function Session(props: SessionProps) {
     const h = held()
     return h && stackOpen() && stacked().some((q) => q.id === h.id) ? h : undefined
   })
+  // Whether a card shows that takes what room it needs and scrolls in the rest: the chat's own, or a thread's approval
+  // or question over the prompt.
+  const roomy = createMemo(() => card() || (active() !== undefined && active()!.source !== "harness"))
   // The chat's own card ctrl+t gives the keys to from the stacked card that has them, which it waits behind.
   const ownNext = createMemo(() => (active() ? own()[0] : undefined))
   // Whether one of the chat's own cards has the keys, and who had them before it took the prompt's place, to get them
@@ -363,7 +384,8 @@ export function Session(props: SessionProps) {
         if (to && stacked().some((q) => q.id === to)) return give(to)
         return give(promptBack ? undefined : stacked()[0]?.id)
       }
-      if (k || (opened && !promptRef.current?.current.input)) give(stacked()[0]?.id)
+      // The picker hides the prompt, and with it whether it holds a draft: the prompt keeps the keys.
+      if (k || (opened && !composerVisible() && !promptRef.current?.current.input)) give(stacked()[0]?.id)
     })
   })
   // The lines above the prompt, or above the chat's own card in its place: the stacked card with the keys first, then
@@ -372,6 +394,8 @@ export function Session(props: SessionProps) {
     const a = active()
     return a ? [a, ...cards().filter((q) => q.id !== a.id)] : stacked()
   })
+  // Where ctrl+t takes the keys from the stacked card that has them, as its hint says: the prompt when undefined.
+  const focusLabel = () => ownNext() && `answer ${personLabel(office.state.people, ownNext()!.asker)}`
   // The card whose side chat is showing; the view shows the side session in place of the chat.
   const [sideOf, setSideOf] = createSignal<string>()
   const sideQuestion = createMemo(() => {
@@ -524,9 +548,11 @@ export function Session(props: SessionProps) {
   // subagent's. A live or idle child keeps its prompt, where the owner writes to the harness.
   const readOnly = createMemo(() => !!parentID() && childState(session(), undefined) === "ended")
   // The picker in the prompt's place: opened with ↓, or always in a child that ended. A card takes its place while one
-  // is open, a Codex session's in its chat too, as the upstream TUI's permission prompts (its descendants' too) do.
+  // is open, a Codex session's in its chat too, as the upstream TUI's permission prompts (its descendants' too) do. Not
+  // an SOP thread's: the picker is how the owner opens the thread.
   const [composer, setComposer] = createStore({ open: false, tab: undefined as string | undefined })
-  const composerVisible = createMemo(() => readOnly() || (composer.open && cards().length === 0))
+  const pickable = createMemo(() => !familyQuestions(office.state, props.sessionID).some((q) => addressedTo(q, me())))
+  const composerVisible = createMemo(() => readOnly() || (composer.open && pickable()))
   const openingTab = () =>
     busyTab(
       busyCounts({
@@ -545,18 +571,25 @@ export function Session(props: SessionProps) {
       if (parent) office.syncSession(parent).catch(() => {})
     }),
   )
-  // A chat shows its Codex sessions' cards. Events bring those they open while the office's stream is up; each live
-  // session's open cards are read once more each time the office comes online, for the cards it opened before this
-  // view did or while the stream was down, since the office has no replay. Only the cards: not the transcripts.
+  // A chat shows the cards of its Codex sessions, its SOP threads and theirs. Events bring those they open while the
+  // office's stream is up; each live one's open cards are read once more each time the office comes online, for the
+  // cards it opened before this view did or while the stream was down, since the office has no replay. Only the cards:
+  // not the transcripts.
   const cardsRead = new Set<string>()
   createEffect(() => {
     if (office.status() !== "online") return cardsRead.clear()
     if (parentID()) return
-    for (const entry of harnessFamily(office.state, props.sessionID)) {
-      if (entry.state === "ended" || cardsRead.has(entry.sessionID)) continue
-      cardsRead.add(entry.sessionID)
+    const harnesses = (id: string) =>
+      harnessFamily(office.state, id).flatMap((entry) => (entry.state === "ended" ? [] : [entry.sessionID]))
+    const live = [
+      ...harnesses(props.sessionID),
+      ...waits().flatMap(({ thread }) => [thread.id, ...harnesses(thread.id)]),
+    ]
+    for (const id of live) {
+      if (cardsRead.has(id)) continue
+      cardsRead.add(id)
       office.client.questions
-        .list({ session: entry.sessionID, status: "open" })
+        .list({ session: id, status: "open" })
         .then((open) => Promise.all(open.map((q) => office.putQuestion(q))))
         .catch(() => {})
     }
@@ -576,11 +609,32 @@ export function Session(props: SessionProps) {
       tokens: tokens > 0 ? `${Locale.number(tokens)} tokens` : undefined,
     }
   })
-  // A card of one of the chat's Codex or Claude Code sessions says which asks, by its name in the chat's list.
+  /** The SOP thread of the chat that asks, as its card names it: the thread (`review r1`), then which of its Codex and
+   *  Claude Code sessions, when one does (`review r1 · codex 1`). */
+  const threadAsker = (sessionID: string) => {
+    for (const { thread } of waits()) {
+      const name = threadName(thread, office.state.people)
+      if (thread.id === sessionID) return name
+      const entry = harnessFamily(office.state, thread.id).find((entry) => entry.sessionID === sessionID)
+      if (entry) return `${name} · ${entry.name}`
+    }
+  }
+  // A card of one of the chat's Codex or Claude Code sessions says which asks, by its name in the chat's list, and a
+  // thread's which thread.
   const askerName = (sessionID: string) =>
     sessionID === props.sessionID
       ? undefined
-      : harnessFamily(office.state, props.sessionID).find((entry) => entry.sessionID === sessionID)?.name
+      : (harnessFamily(office.state, props.sessionID).find((entry) => entry.sessionID === sessionID)?.name ??
+        threadAsker(sessionID))
+  // A line for each thread that waits with no card to show: at its cost cap, or paused.
+  const stalled = createMemo(() =>
+    waits().flatMap(({ thread, questions }) => {
+      if (questions.length > 0) return []
+      const capped = thread.status === "waiting" && thread.capped
+      const why = capped ? threadLabel(thread, me()) : pauseNote(office.state, thread)
+      return why ? [`${threadName(thread, office.state.people)} · ${why}`] : []
+    }),
+  )
   // The session's approver, whose word wins in it (`sessionOwner`).
   const approver = () => sessionOwner(session(), office.state.ceo)
   // In a Codex or Claude Code session an employee's chat drives, both the owner and the employee write to the
@@ -1235,7 +1289,7 @@ export function Session(props: SessionProps) {
       title: "Open an instrument…",
       value: "session.child.first",
       category: "Session",
-      enabled: cards().length === 0,
+      enabled: pickable(),
       run: (ctx?: { payload?: unknown }) => {
         const tab = ctx?.payload
         if (tab === "subagents" || tab === "shell") setComposer({ open: true, tab })
@@ -1482,7 +1536,7 @@ export function Session(props: SessionProps) {
         title: "Move between the open card and the prompt",
         category: "Session",
         hidden: true,
-        enabled: stackOpen() && dialog.stack.length === 0,
+        enabled: stackOpen() && !composerVisible() && dialog.stack.length === 0,
         run: () => give(active() ? ownNext()?.id : stacked()[0]?.id),
       },
     ],
@@ -1639,8 +1693,8 @@ export function Session(props: SessionProps) {
                 stickyStart="bottom"
                 flexGrow={1}
                 // Under a card the transcript takes what the card leaves, and keeps a few rows.
-                flexBasis={card() ? 0 : "auto"}
-                minHeight={card() ? 3 : 0}
+                flexBasis={roomy() ? 0 : "auto"}
+                minHeight={roomy() ? 3 : 0}
                 scrollAcceleration={scrollAcceleration()}
                 onMouseScroll={(event) => {
                   if (event.scroll?.direction === "up" && revealOlderRows()) return
@@ -1724,7 +1778,7 @@ export function Session(props: SessionProps) {
                 )}
               </Show>
               {/* A card may shrink to what the chat leaves it: its body scrolls in what remains. */}
-              <box flexShrink={card() && !composerVisible() ? 1 : 0}>
+              <box flexShrink={roomy() && !composerVisible() ? 1 : 0}>
                 <Show when={readOnly() ? childInfo() : undefined}>
                   {(child) => (
                     <text fg={theme.textMuted} wrapMode="word" paddingBottom={1}>
@@ -1753,7 +1807,23 @@ export function Session(props: SessionProps) {
                 />
                 <Show when={!composerVisible()}>
                   <For each={elsewhere()}>
-                    {(q) => <ElsewhereCard question={q} take={q.id === takeable()?.id} />}
+                    {(q) => (
+                      <ElsewhereCard
+                        question={q}
+                        thread={threadAsker(q.session_id)}
+                        take={q.id === takeable()?.id}
+                      />
+                    )}
+                  </For>
+                  <For each={stalled()}>
+                    {(line) => (
+                      <text fg={theme.warning} flexShrink={0} wrapMode="word" paddingLeft={2}>
+                        {line}
+                      </text>
+                    )}
+                  </For>
+                  <For each={answeredInPane()}>
+                    {(q) => <WaitingCard question={q} thread={threadAsker(q.session_id)} state="in the pane" />}
                   </For>
                   {/* Keyed by id, so a card whose question is re-read (a reconnect) keeps its state. */}
                   <For each={lines().map((q) => q.id)}>
@@ -1762,13 +1832,22 @@ export function Session(props: SessionProps) {
                         {(q) =>
                           own().some((o) => o.id === id) ? (
                             <WaitingCard question={q()} next={id === ownNext()?.id} />
+                          ) : q().source !== "harness" && threadAsker(q().session_id) ? (
+                            <ThreadCard
+                              question={q()}
+                              thread={threadAsker(q().session_id)!}
+                              active={id === active()?.id}
+                              next={i() === 0 && stackOpen()}
+                              focusLabel={focusLabel()}
+                              onLost={props.onCardLost}
+                            />
                           ) : (
                             <HarnessCard
                               question={q()}
                               asker={askerName(q().session_id)}
                               active={id === active()?.id}
                               waiting={i() > 0 || !stackOpen()}
-                              focusLabel={ownNext() && `answer ${personLabel(office.state.people, ownNext()!.asker)}`}
+                              focusLabel={focusLabel()}
                               onLost={props.onCardLost}
                               // Esc on a Codex session's card in its chat stops that session's turn, not the chat's.
                               onInterrupt={q().session_id === props.sessionID ? interrupt : undefined}
@@ -1863,16 +1942,11 @@ export function Session(props: SessionProps) {
 /** A question here that waits on someone else, whose card isn't this TUI's to act on: one line saying whom it waits
  *  on, and, for the person whose chat asked it (`take`), that /take answers it themselves. Typing still goes to the
  *  chat as a message. */
-function ElsewhereCard(props: { question: OfficeQuestion; take: boolean }) {
-  const office = useOffice()
+function ElsewhereCard(props: { question: OfficeQuestion; thread?: string; take: boolean }) {
   const { theme } = useTheme()
-  const title = () => {
-    const q = props.question
-    if (q.source === "approval") return display(q.title ?? "Permission required")
-    return `${personLabel(office.state.people, q.asker)} asks: ${display(q.title ?? q.question)}`
-  }
+  const title = useCardTitle(props)
   return (
-    <box paddingLeft={2}>
+    <box paddingLeft={2} flexShrink={0}>
       <text fg={theme.textMuted} wrapMode="none">
         {`${title()} · waiting on @${props.question.addressee}${props.take ? " · /take to answer it yourself" : ""}`}
       </text>
@@ -1880,23 +1954,58 @@ function ElsewhereCard(props: { question: OfficeQuestion; take: boolean }) {
   )
 }
 
-/** One of the chat's own cards while a card of its Codex sessions has the keys: one line, which takes no keys. The
- *  `next`, which ctrl+t gives the keys to, says so. */
-function WaitingCard(props: { question: OfficeQuestion; next: boolean }) {
+/** What a card shown as one line asks, after the `thread` that does, for an SOP thread's. */
+function useCardTitle(props: { question: OfficeQuestion; thread?: string }) {
   const office = useOffice()
+  return () => {
+    const q = props.question
+    const from = props.thread ? `${display(props.thread)} · ` : ""
+    if (q.source === "approval") return from + display(q.title ?? "Permission required")
+    return `${from}${personLabel(office.state.people, q.asker)} asks: ${display(q.title ?? q.question)}`
+  }
+}
+
+/** A card while another card, or the prompt, has the keys: one line, which takes no keys. The `next`, which ctrl+t
+ *  gives the keys to, says so; any other says its `state`, waiting unless given. */
+function WaitingCard(props: { question: OfficeQuestion; thread?: string; next?: boolean; state?: string }) {
   const { theme } = useTheme()
   const focusKey = useCommandShortcut("session.card.focus")
-  const title = () => {
-    const q = props.question
-    if (q.source === "approval") return display(q.title ?? "Permission required")
-    return `${personLabel(office.state.people, q.asker)} asks: ${display(q.title ?? q.question)}`
-  }
+  const title = useCardTitle(props)
   return (
-    <box paddingLeft={2}>
+    <box paddingLeft={2} flexShrink={0}>
       <text fg={theme.textMuted} wrapMode="none">
-        {props.next ? `${title()} · ${focusKey()} to answer` : `${title()} (waiting)`}
+        {props.next ? `${title()} · ${focusKey()} to answer` : `${title()} (${props.state ?? "waiting"})`}
       </text>
     </box>
+  )
+}
+
+/** An SOP thread's own approval or question in the chat it was started from: with the keys (`active`), the card its
+ *  pane shows, and a line otherwise. */
+function ThreadCard(props: {
+  question: OfficeQuestion
+  thread: string
+  active: boolean
+  next: boolean
+  focusLabel?: string
+  onLost?: () => void
+}) {
+  const focusLabel = () => props.focusLabel ?? "prompt"
+  return (
+    <Switch fallback={<WaitingCard question={props.question} thread={props.thread} next={props.next} />}>
+      <Match when={props.active && props.question.source === "approval"}>
+        <PermissionPrompt question={props.question} thread={props.thread} stoppable={false} focusLabel={focusLabel()} />
+      </Match>
+      <Match when={props.active}>
+        <QuestionCard
+          question={props.question}
+          thread={props.thread}
+          stoppable={false}
+          focusLabel={focusLabel()}
+          onLost={props.onLost}
+        />
+      </Match>
+    </Switch>
   )
 }
 
