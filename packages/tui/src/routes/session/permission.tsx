@@ -78,6 +78,10 @@ export function PermissionPrompt(props: {
   question: Question | undefined
   /** False where Esc on the card doesn't stop the agent: an SOP thread's, whose stop only answers it. */
   stoppable?: boolean
+  /** The SOP thread that asks, when the card shows in the chat it was started from. */
+  thread?: string
+  /** Where ctrl+t gives the keys, for its hint, when the card shows over a prompt that stays. */
+  focusLabel?: string
 }) {
   const office = useOffice()
   const permission = usePermission()
@@ -85,6 +89,7 @@ export function PermissionPrompt(props: {
   const dialog = useDialog()
   const tuiConfig = useTuiConfig()
   const modeStack = useOpenCorpModeStack()
+  const focusKey = useCommandShortcut("session.card.focus")
   const [store, setStore] = createStore({
     stage: "permission" as PermissionStage,
     always: "session" as "session" | "always",
@@ -130,7 +135,8 @@ export function PermissionPrompt(props: {
 
   const header = createMemo((): Line[] => {
     const p = presentation()
-    const title = display(question().title ?? "Permission required")
+    const from = props.thread ? `${display(props.thread)} · ` : ""
+    const title = from + display(question().title ?? "Permission required")
     return [
       { text: `△ ${title}${count()}`, tone: "text", mark: { len: 1, tone: "warning" } },
       ...(p.icon && p.title
@@ -267,7 +273,10 @@ export function PermissionPrompt(props: {
         options={options()}
         start="no"
         fullscreen
-        hints={props.stoppable === false ? [] : [{ key: "esc", label: `stop ${asker()}` }]}
+        hints={[
+          ...(props.stoppable === false ? [] : [{ key: "esc", label: `stop ${asker()}` }]),
+          ...(props.focusLabel ? [{ key: focusKey(), label: props.focusLabel }] : []),
+        ]}
         notice={confirming() ? `Stop ${asker()}? y/N` : undefined}
         enabled={!confirming()}
         hidden={store.stage !== "permission"}

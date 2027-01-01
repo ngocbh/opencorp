@@ -13,6 +13,7 @@ import {
   createComposerTabs,
   familyQuestions,
   harnessFamily,
+  threadWaits,
 } from "../../../src/routes/session/composer/tabs"
 
 async function setup(defaultTab?: string) {
@@ -144,6 +145,45 @@ test("a chat's open cards are its own first, then its sessions' in the picker's 
   }
   expect(familyQuestions(state, ids.chat).map((q) => q.id)).toEqual(["own", "a1", "b1"])
   expect(familyQuestions(state, ids.a).map((q) => q.id)).toEqual(["a1"])
+})
+
+test("a chat waits on its live SOP threads, oldest first, each with its own questions, then its sessions'", () => {
+  const open = (id: string, sid: string, at: string) =>
+    ({ id, session_id: sid, question: id, status: "open", created_at: at }) as Question
+  const from = { session_id: ids.chat, run_id: "R1", node_id: null, trusted: true }
+  const sop = (id: string, minute: string, fields: Partial<Session> = {}) =>
+    session(id, { kind: "sop", status: "busy", started_from: from, created_at: `2026-11-20T10:${minute}:00.000Z`, ...fields })
+  const state = {
+    ...emptyState(),
+    sessions: [
+      session(ids.chat, {}),
+      sop("quiet", "09"),
+      sop("young", "08", { status: "waiting" }),
+      sop("old", "07", { status: "waiting" }),
+      sop("done", "06", { status: "ended" }),
+      sop("nested", "05", { started_from: { ...from, session_id: "old" } }),
+      session("ask", { kind: "ask", status: "busy", question_id: "own" }),
+      session(ids.a, { harness: "codex", kind: "instrument", instrument_of: "old", status: "busy" }),
+    ],
+    questions: Object.fromEntries(
+      [
+        open("own", ids.chat, "2026-11-20T10:10:00.000Z"),
+        open("young1", "young", "2026-11-20T10:11:00.000Z"),
+        open("codex1", ids.a, "2026-11-20T10:12:00.000Z"),
+        open("old1", "old", "2026-11-20T10:13:00.000Z"),
+        open("done1", "done", "2026-11-20T10:14:00.000Z"),
+        open("nested1", "nested", "2026-11-20T10:15:00.000Z"),
+        open("ask1", "ask", "2026-11-20T10:16:00.000Z"),
+      ].map((q) => [q.id, q]),
+    ),
+  }
+  expect(threadWaits(state, ids.chat).map((w) => [w.thread.id, w.questions.map((q) => q.id)])).toEqual([
+    ["old", ["old1", "codex1"]],
+    ["young", ["young1"]],
+    ["quiet", []],
+  ])
+  // A chat's own cards leave its threads' out.
+  expect(familyQuestions(state, ids.chat).map((q) => q.id)).toEqual(["own"])
 })
 
 test("the picker opens on the first busy tab, else Sessions", () => {

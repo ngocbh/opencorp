@@ -1,7 +1,7 @@
-import { dismissers, inboxForm, isNotImplemented, OfficeError, openQuestions, sessionPeople } from "@opencorp/client"
+import { dismissers, inboxForm, isNotImplemented, OfficeError, sessionPeople } from "@opencorp/client"
 import type { Question, Session, ThreadInbox, ThreadInboxes } from "@opencorp/protocol"
 import type { RGBA, TextareaRenderable } from "@opentui/core"
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js"
 import { DialogForm } from "../../component/dialog-form"
 import { useSopStart } from "../../component/dialog-sop"
 import { Spinner } from "../../component/spinner"
@@ -19,6 +19,8 @@ import { display } from "../../util/printable"
 import { working } from "../../util/status"
 import { personLabel } from "../../util/transcript"
 import { QuestionCard } from "../chat/card"
+import { HarnessCard } from "../chat/harness-card"
+import { familyQuestions, harnessFamily } from "./composer/tabs"
 import { PaneKeys } from "./instrument-view"
 import { PermissionPrompt } from "./permission"
 import { RunView } from "./run-view"
@@ -30,8 +32,9 @@ const CONFIRM_PRIORITY = 4
 
 /**
  * An SOP or ask thread in the right pane, which has no transcript: the run reader's view of its run (`RunView`); its
- * open questions, a card for each one the viewer answers (no "Chat about this", and no Esc stop: a thread's Esc is the
- * picker's ctrl+d) and a line for each waiting on someone else, which the thread's person may answer themselves
+ * open questions and its Codex and Claude Code sessions', a card for each one the viewer answers (no "Chat about
+ * this", and no Esc stop: a thread's Esc is the picker's ctrl+d) and a line for each waiting on someone else, which the
+ * thread's person may answer themselves
  * (ctrl+t); while it runs, a box for its inbox of messages and, for its person alone, a form for each typed inbox
  * (ctrl+o), as its inboxes, read once as it opens, say (an ask thread has none); Stop (ctrl+s, then y), its person's or
  * the CEO's alone, and once stopped who stopped it; and once it ends its result, which its person, the CEO, or one of
@@ -82,7 +85,7 @@ export function ThreadPane(props: {
     return t ? stateOf(t, ends) : "ended"
   })
   const live = createMemo(() => liveThread(state()))
-  const questions = createMemo(() => openQuestions(office.state, props.sessionID))
+  const questions = createMemo(() => familyQuestions(office.state, props.sessionID))
   const card = createMemo(() => questions().find((q) => addressedTo(q, me())))
   const elsewhere = createMemo(() => questions().filter((q) => !addressedTo(q, me())))
   // The thread's person answers a question waiting on someone else themselves: the office hands it to them.
@@ -325,15 +328,26 @@ export function ThreadPane(props: {
       <Show when={card()?.id} keyed>
         {(id) => {
           // A card's source never changes, so the choice is made once.
-          const approval = card()?.source === "approval"
+          const source = card()?.source
           return (
             // A card may shrink to what the pane leaves it: its body scrolls in what remains.
             <box flexShrink={1} minHeight={0}>
-              {approval ? (
-                <PermissionPrompt question={office.state.questions[id]} stoppable={false} />
-              ) : (
-                <QuestionCard question={office.state.questions[id]} stoppable={false} />
-              )}
+              <Switch fallback={<QuestionCard question={office.state.questions[id]} stoppable={false} />}>
+                <Match when={source === "approval"}>
+                  <PermissionPrompt question={office.state.questions[id]} stoppable={false} />
+                </Match>
+                <Match when={source === "harness" && office.state.questions[id]}>
+                  {(q) => (
+                    <HarnessCard
+                      question={q()}
+                      asker={harnessFamily(office.state, props.sessionID).find((e) => e.sessionID === q().session_id)?.name}
+                      active
+                      waiting={false}
+                      focusLabel={null}
+                    />
+                  )}
+                </Match>
+              </Switch>
             </box>
           )
         }}

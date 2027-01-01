@@ -366,12 +366,17 @@ is dismissed. The picker (↓ at the end of the prompt) lists them, and every ot
 chat's employee, after the chat's Codex and Claude Code sessions, with how each stands: queued, running or waiting on
 you, and under ctrl+a done, failed or stopped. A paused thread, waiting with no question open, shows its note.
 
+What an SOP thread started from a chat waits on also shows in the chat, above the prompt, named for the thread, such as
+`drive r1`: a card for each of its questions and approvals to you, its Codex and Claude Code sessions' included, and a
+line when it waits on someone else, is at its cost cap or is paused. ctrl+t moves between the card and the prompt, so
+you can answer there or go on chatting. While the thread's pane is open, you answer its cards in the pane.
+
 Click a thread in the bar, or pick it, to open it in [the pane](/instruments/#the-pane), which shows:
 
 - its run, node by node as it runs, with each node's kind; the open node and the newest also show their inputs and
   outputs, and an agent's model calls with their tool calls. Click a node to show or hide its own;
-- a card for each of its questions to you, answered there, and a line for each waiting on someone else, such as
-  `@minh asks: Which db? · waiting on @kai`;
+- a card for each of its questions to you, and its Codex and Claude Code sessions', answered there, and a line for each
+  waiting on someone else, such as `@minh asks: Which db? · waiting on @kai`;
 - a box that sends to its inbox of messages while it runs, when its flow has one. An ask thread has none;
 - its result once it ends.
 

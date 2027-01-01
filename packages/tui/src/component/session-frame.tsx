@@ -21,11 +21,11 @@ import { PromptRefProvider, usePromptRef } from "../context/prompt"
 import { useRoute } from "../context/route"
 import { useBindings, useCommandShortcut, useOpenCorpKeymap } from "../keymap"
 import { Session } from "../routes/session"
-import { childState, familyQuestions } from "../routes/session/composer/tabs"
+import { childState, familyQuestions, threadWaits } from "../routes/session/composer/tabs"
 import { giveBack, InstrumentPanel, InstrumentScreen, type Driver } from "../routes/session/instrument-view"
 import { endsLine } from "../routes/session/keys"
 import { Sidebar } from "../routes/session/sidebar"
-import { sessionOwner } from "../routes/session/speakers"
+import { addressedTo, sessionOwner } from "../routes/session/speakers"
 import { LIVE } from "../routes/session/terminal-pane"
 import { ThreadPane } from "../routes/session/thread-view"
 import { pickerThreads, readThreads, threadName } from "../routes/session/threads"
@@ -291,13 +291,17 @@ export function SessionFrame(props: { sessionID: string }) {
 
   // A PTY shell waiting for the approver's password opens itself when no pane is open. It takes the keys only while
   // the owner types nowhere else, so the password can't go to the chat and on to the model; with a draft in the prompt
-  // or a card open (the chat's, or one of its Codex sessions' that shows in it), it opens beside the chat (waiting, on
-  // a narrow screen) and the owner gives it the keys. It closes once the wait ends and the owner has finished the line
-  // they were typing into it, a password's rest that must not reach the chat, unless the owner has since opened
-  // something else.
+  // or a card open (the chat's, or one of its Codex sessions' or SOP threads' that shows in it), it opens beside the
+  // chat (waiting, on a narrow screen) and the owner gives it the keys. It closes once the wait ends and the owner has
+  // finished the line they were typing into it, a password's rest that must not reach the chat, unless the owner has
+  // since opened something else.
   const secretWait = (i: Instrument) => i.interactive && i.status === "waiting" && i.waiting === "secret"
   const typingElsewhere = () =>
-    !!prompt.current?.current.input || familyQuestions(office.state, props.sessionID).length > 0
+    !!prompt.current?.current.input ||
+    familyQuestions(office.state, props.sessionID).length > 0 ||
+    threadWaits(office.state, props.sessionID).some((wait) =>
+      wait.questions.some((q) => addressedTo(q, office.person ?? approver())),
+    )
   createEffect(
     on(
       () => (approving() ? shells().find(secretWait)?.id : undefined),
@@ -416,7 +420,8 @@ export function SessionFrame(props: { sessionID: string }) {
         title: "Open the picker of the chat's sessions and shells",
         category: "Session",
         hidden: true,
-        // The picker can't show while a card holds its place, its Codex sessions' cards in a chat included.
+        // The picker can't show while a card holds its place, its Codex sessions' cards in a chat included. Its SOP
+        // threads' cards don't: the picker is how the owner opens the thread.
         enabled: familyQuestions(office.state, props.sessionID).length === 0,
         run: selectInstrument,
       },
