@@ -4,6 +4,7 @@ import { createEffect, createMemo, createSignal, on, untrack, type Signal } from
 import { createStore } from "solid-js/store"
 import type { ComposerTab } from "./context"
 import { sessionFamily } from "../../../util/session"
+import { liveThread, threadsFrom, threadState } from "../threads"
 
 const order = ["subagents", "shell"]
 
@@ -109,6 +110,17 @@ export function familyQuestions(state: OfficeState, sessionID: string): Question
       .filter((entry) => entry.sessionID !== sessionID)
       .flatMap((entry) => openQuestions(state, entry.sessionID)),
   ]
+}
+
+/** A live SOP thread of a chat, and the open questions it waits on, whoever answers them: its own first, then its Codex
+ *  and Claude Code sessions'. */
+export type ThreadWait = { thread: Session; questions: Question[] }
+
+/** The live SOP threads started from chat `chatId`, oldest first, each with what it waits on. */
+export function threadWaits(state: OfficeState, chatId: string): ThreadWait[] {
+  return threadsFrom(state, chatId)
+    .filter((thread) => thread.kind === "sop" && liveThread(threadState(thread)))
+    .map((thread) => ({ thread, questions: familyQuestions(state, thread.id) }))
 }
 
 /**
