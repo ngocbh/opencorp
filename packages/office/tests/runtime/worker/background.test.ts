@@ -4,13 +4,13 @@
 import fs from "node:fs"
 import path from "node:path"
 import { backgroundCalls, disposeBackground, inspectRun } from "@ngocbh/yian/run"
-import { afterEach, expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
+import { afterEach, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import { type AbortWhy, abortWhy } from "../../../src/util/aborts.ts"
 import { noteHandle, owed } from "../../../src/runtime/worker/background_notes.ts"
-import type { Frame } from "../../../src/runtime/worker/channel.ts"
+import { Channel, type Frame } from "../../../src/runtime/worker/channel.ts"
 import type { BackgroundLabels, Delivery, Job } from "../../../src/runtime/worker/job.ts"
 import { EXIT_FAILED, EXIT_OK, EXIT_ORPHANED } from "../../../src/runtime/worker/main.ts"
-import type { OfficeTool } from "../../../src/runtime/worker/rpc.ts"
+import type { OfficeTool, ToolCallOptions } from "../../../src/runtime/worker/rpc.ts"
 import type { FakeLLM } from "../../../src/testing/fake_llm.ts"
 import { fakeLlm } from "../../features/chat/helpers.ts"
 import { waitFor } from "../../helpers.ts"
@@ -275,6 +275,75 @@ test("a cancel of a background call reaches the office tool as cancelled, the ru
   // The model read it once, in the turn after.
   expect(fake.requests()).toHaveLength(3)
   expect(JSON.stringify(fake.requests()[2]).split("was cancelled after")).toHaveLength(2)
+})
+
+test("a note the office tool sends as its call runs in the background is a quiet one the agent reads at its next turn, once", async () => {
+  const fake = await fakeLlm()
+  const slow = slowTool()
+  let note: ToolCallOptions["note"]
+  const tool: OfficeTool = {
+    ...slow.tool,
+    call: (args, options = {}) => {
+      note = options.note
+      return slow.tool.call(args, options)
+    },
+  }
+  const { job, worker, rec } = await movedCall(fake, { ...slow, tool })
+  note!("slow 1 waits for a person")
+  await waitFor(() => rec.notes.length === 1, { what: "the note" })
+  const { callId: handle } = slow.calls[0]!
+  expect(rec.notes).toEqual([{ type: "background", kind: "note", handle, quiet: true, seq: expect.any(Number), outcome: null }])
+  // The call runs on.
+  expect(backgroundCalls(job.log).map((call) => [call.handle, call.state])).toEqual([[handle, "open"]])
+  fake.script({ content: "Noted." })
+  slow.end(1, "all done")
+  await waitFor(() => rec.notes.length === 2, { what: "the end note" })
+  fake.release()
+  expect(await worker.wait()).toBe(EXIT_OK)
+  const read = JSON.stringify(fake.requests().at(-1))
+  expect(read.split("slow 1 waits for a person")).toHaveLength(2)
+  expect(read).toContain("all done")
+})
+
+test("a note sent right behind the text its moving call reads lands: the worker may read both at once", async () => {
+  const fake = await fakeLlm()
+  // Only what is sent is kept: a wrapped `recv` would read the two apart.
+  const sent: Frame[] = []
+  const { send } = Channel.prototype
+  const sending = spyOn(Channel.prototype, "send").mockImplementation(function (this: Channel, frame, fallbacks) {
+    sent.push(frame)
+    return send.call(this, frame, fallbacks)
+  })
+  onTestFinished(() => sending.mockRestore())
+  const slow = slowTool()
+  let note: ToolCallOptions["note"]
+  const tool: OfficeTool = {
+    ...slow.tool,
+    onYield: () => {
+      void (async () => {
+        for (let n = 1; n <= 12; n += 1) {
+          await null
+          note!(`note ${n}.`)
+        }
+      })()
+      return { label: "slow", text: "under way" }
+    },
+    call: (args, options = {}) => {
+      note = options.note
+      return slow.tool.call(args, options)
+    },
+  }
+  const { job, worker, rec } = await movedCall(fake, { ...slow, tool })
+  const behind = sent.slice(sent.findIndex((each) => each.type === "yield_info"))
+  const after = behind.flatMap(({ type, text }) => (type === "tool_note" ? [String(text)] : []))
+  expect(after.length).toBeGreaterThan(0)
+  await waitFor(() => rec.notes.length >= after.length, { what: "the notes" })
+  const landed = fs.readFileSync(job.log, "utf8").match(/note \d+\./g) ?? []
+  expect(landed.slice(-after.length)).toEqual(after)
+  fake.script({ content: "Noted." })
+  slow.end(1, "all done")
+  fake.release()
+  expect(await worker.wait()).toBe(EXIT_OK)
 })
 
 test("an idle Esc after a cancel's quiet note cuts no later turn", async () => {

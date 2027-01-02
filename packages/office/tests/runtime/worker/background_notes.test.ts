@@ -3,7 +3,9 @@
 import { expect, test } from "bun:test"
 import type { BackgroundCallInfo, Message, RunInspection, RunLogEntry } from "@ngocbh/yian/run"
 import {
+  endOnce,
   noteHandle,
+  ownKey,
   quieted,
   readAgain,
   shownMessage,
@@ -52,6 +54,35 @@ test("a quieted note says what it said as an action; an action, or any other sen
   const person = { ...loud, key: null }
   expect(quieted(person)).toBe(person)
   expect([noteHandle("background:r1/chat#0/reply/2/0:end:again:5"), noteHandle("terminal_close:1"), noteHandle(null)]).toEqual(["r1/chat#0/reply/2/0", null, null])
+})
+
+test("a quiet note a call sent while it ran shows as it is, keeps a key of its own, and shows once over a fresh run", () => {
+  const note = (summary: string, key: string) => {
+    const message: Message = {
+      role: "user", author: "claude 1 turn", parts: [{ type: "action", tool: "background", summary, arguments: { handle: "1" } }],
+    }
+    return { key, message, by: { kind: "tool" as const, name: "claude_start", node: "chat#0/reply" } }
+  }
+  const text = "claude 1 needs approval from Ngoc (owner): host example.org"
+  const sent = note(text, "background:1:1")
+  expect(said({ message: shownMessage(sent.message, sent.key)! })).toBe(text)
+  expect(ownKey(sent.message, sent.key)).toBe(sent.key)
+  // Yian sends one a hold kept back again under an end's key, which the call's end then wouldn't be told from.
+  const again = note(text, "background:1:end:again:5")
+  expect(said({ message: shownMessage(again.message, again.key)! })).toBe(text)
+  expect(ownKey(again.message, again.key)).toBe("background:1:note:again:5")
+  expect(endOnce(ownKey(again.message, again.key)!)).not.toBe(endOnce("background:1:end"))
+  // A cancel's, which yian starts with the call's handle, is the call's last, as an end is.
+  const cancel = note("claude 1 turn (handle `1`) was cancelled after 3 s.", "background:1:end:again:6")
+  expect([shownMessage(cancel.message, cancel.key), ownKey(cancel.message, cancel.key)]).toEqual([null, cancel.key])
+  expect(ownKey(cancel.message, null)).toBeNull()
+  // Nor is any other note about the call, such as its shell's close, whatever it says.
+  const closed = note("The owner closed shell 1.", "background:1:closed")
+  expect([shownMessage(closed.message, closed.key), readAgain(closed)]).toEqual([null, closed])
+  // Read in a replaced run, it stays shown there, however many fresh runs follow.
+  const read = readAgain(sent)
+  expect([read.key, read.message, readAgain(read).key]).toEqual(["background:1:1:shown", sent.message, read.key])
+  expect(shownMessage(read.message, read.key)).toBeNull()
 })
 
 test("the chat shows an end by the office's heading, else by yian's head without the call's handle; the rest as it is", () => {

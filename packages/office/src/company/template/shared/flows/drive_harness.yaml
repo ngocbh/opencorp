@@ -47,7 +47,8 @@ nodes:
       ${harness}_interrupt and ${harness}_stop.
       1. Start one ${title} session and send it the task, with what it needs to know: where to work, what done looks
          like, and anything people have told you.
-      2. Follow its turn with history and long waits until the turn ends. Answer its questions when you can.
+      2. Follow its turn with history and long waits until the turn ends. A wait also ends when ${title} waits on the
+         owner: only they can approve, so keep waiting. Answer its questions when you can.
       3. Check its work against the task: read the session's trace (history with trace) for what it ran and changed.
          Send it what is missing or wrong, in the same session, and check again.
       4. Once the task is done, or can't be done, stop the session and answer with a short report: what changed, how

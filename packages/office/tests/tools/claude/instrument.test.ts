@@ -124,8 +124,8 @@ function made() {
     JSON.parse(String(await tools[name].call(args))) as Record<string, any>
   let calls = 0
   /** A call in background mode: its end, as yian takes it (`backgroundEnd`). */
-  const moving = (name: keyof typeof tools, args: Record<string, unknown>) =>
-    tools[name].call(args, { background: true, callId: `r/n/${++calls}/0` }) as Promise<{ reply: string; note: string }>
+  const moving = (name: keyof typeof tools, args: Record<string, unknown>, note?: (text: string) => void) =>
+    tools[name].call(args, { background: true, callId: `r/n/${++calls}/0`, note }) as Promise<{ reply: string; note: string }>
   return { host, tools, call, moving }
 }
 
@@ -245,4 +245,26 @@ test("a Claude Code turn in the background ends as its note, signed claude 1 tur
     "All 12 pass.",
     "```",
   ])
+})
+
+test("a host Claude Code asks about reaches the employee once: as a note of its background turn, or as the end of a wait", async () => {
+  const m = made()
+  const notes: string[] = []
+  const starting = m.moving("start", { message: "Install it." }, (text) => notes.push(text))
+  const session = await waitFor(() => m.host.sessions[0], { what: "the session" })
+  await waitFor(() => session.busy, { what: "the turn" })
+  m.tools.start.onYield!("r/n/1/0")
+  const host = (name: string) =>
+    ({ id: name, kind: "host", needs: "approval", by: "ngocbh", since: at(), text: name }) as const
+  session.events.pending([host("example.org")])
+  session.events.state("waiting")
+  expect(notes).toEqual(["claude 1 needs approval from Ngoc (owner): host example.org"])
+  const reading = m.call("history", { claude: "claude 1", wait: 30 })
+  await Bun.sleep(20)
+  session.events.pending([host("example.org"), host("pypi.org")])
+  expect((await reading).pending.map((each: { text: string }) => each.text)).toEqual(["example.org", "pypi.org"])
+  session.events.pending([])
+  session.answer([{ id: id(), type: "text", text: "Installed." }])
+  await starting
+  expect(notes).toHaveLength(1)
 })

@@ -28,6 +28,7 @@ import {
   replyTo,
   Rpc,
   type RpcLog,
+  TOOL_NOTE,
   type WorkerHandlers,
 } from "../../../src/runtime/worker/rpc.ts"
 import { spawnProcess, type Worker, WorkerRegistry } from "../../../src/runtime/worker/spawn.ts"
@@ -221,7 +222,8 @@ export async function officeEnd(
   const serveWorker = async () => {
     for (;;) {
       const frame = await workerSide.recv()
-      if (typeof frame.type === "string" && REPLY_TYPES.has(frame.type)) rpc.deliver(frame)
+      if (frame.type === TOOL_NOTE) rpc.note(frame)
+      else if (typeof frame.type === "string" && REPLY_TYPES.has(frame.type)) rpc.deliver(frame)
     }
   }
   serveOffice().catch(() => {})

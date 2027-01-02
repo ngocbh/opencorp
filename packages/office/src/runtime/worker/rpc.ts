@@ -75,6 +75,12 @@ export const TOOL_STEER = "tool_steer"
  *  `ToolAborted` of that `why`. It needs no reply; a later reply to the request is dropped. */
 export const TOOL_ABORT = "tool_abort"
 
+/** The office -> worker frame `{type, id, text}`: the office tool running tool call request `id`, a call in background
+ *  mode, has `text` to tell its agent while it runs. The worker sends it as the call's quiet note (yian's
+ *  `BackgroundContext.note`), which the agent reads at its next turn. It needs no reply: one for a call not in flight,
+ *  and one yian refuses, is dropped. */
+export const TOOL_NOTE = "tool_note"
+
 /** The worker -> office frame `{type: "background", kind, handle, quiet, seq, outcome, reattach}`: one of the run's
  *  background notes landed, as yian's `onNote` hears it. It needs no reply. */
 export const BACKGROUND_NOTE = "background"
@@ -120,7 +126,10 @@ export class AskRefused extends Error {
  *  process the process exits when its channel closes; in process, the reader calls `close`. */
 export class Rpc {
   #lastId = 0
-  readonly #waiting = new Map<number, { resolve: (reply: Frame) => void; reject: (error: unknown) => void }>()
+  readonly #waiting = new Map<
+    number,
+    { resolve: (reply: Frame) => void; reject: (error: unknown) => void; noted?: (text: string) => void }
+  >()
   #closed: { error: unknown } | undefined
 
   constructor(readonly channel: Channel) {}
@@ -131,7 +140,7 @@ export class Rpc {
    *  true`); once it aborts while the request waits for its reply, a `tool_interrupt` frame naming the request
    *  follows, once. `steered` goes the same way, as `steered: true` or a `tool_steer` frame. Either way the request
    *  still waits for its reply. With `aborted`, the frame it gives follows, naming the request, once `signal` aborts
-   *  while the request waits. */
+   *  while the request waits. With `noted`, it gets each note the office sends the request while it waits (`note`). */
   async request(
     type: RequestType,
     fields: Frame = {},
@@ -140,12 +149,14 @@ export class Rpc {
       interrupted,
       steered,
       aborted,
+      noted,
     }: {
       signal?: AbortSignal
       interrupted?: AbortSignal
       steered?: AbortSignal
       /** The frame the office gets, naming the request, once `signal` aborts while the request waits for its reply. */
       aborted?: (reason: unknown) => Frame
+      noted?: (text: string) => void
     } = {},
   ): Promise<Frame> {
     if (this.#closed) throw this.#closed.error
@@ -171,7 +182,7 @@ export class Rpc {
     try {
       // Registered before the send, so a reply that arrives at once finds its waiter.
       const replied = new Promise<Frame>((resolve, reject) => {
-        this.#waiting.set(id, { resolve, reject })
+        this.#waiting.set(id, { resolve, reject, noted })
         if (signal) {
           onAbort = () => {
             this.#waiting.delete(id)
@@ -208,6 +219,12 @@ export class Rpc {
     const waiting = [...this.#waiting.values()]
     this.#waiting.clear()
     for (const { reject } of waiting) reject(error)
+  }
+
+  /** Gives `frame`, a `tool_note`, to the request it names, if that one waits and takes notes. */
+  note(frame: Frame): void {
+    const waiter = typeof frame.id === "number" ? this.#waiting.get(frame.id) : undefined
+    if (typeof frame.text === "string") waiter?.noted?.(frame.text)
   }
 
   /** Completes the request `frame` answers; `false` if none is waiting. */
@@ -286,7 +303,8 @@ export function modelFromSchema(
  * limit from it: the call says `background: true` and its `attempt` (above 1 when a resume sends it again or a
  * re-attach runs it again), its label and the text the model reads come from the office (a `tool_yield` request), and
  * a reply's `end: {reply, note}` is yian's `backgroundEnd`. Once the call's signal aborts (cancelled, timed out,
- * detached, or its run stopped), a `tool_abort` frame tells the office why.
+ * detached, or its run stopped), a `tool_abort` frame tells the office why. A `tool_note` frame for the call is its
+ * quiet note.
  */
 export function remoteTool(rpc: Rpc, group: string, spec: ToolSpec): FunctionTool {
   const declared = spec.background
@@ -314,15 +332,22 @@ export function remoteTool(rpc: Rpc, group: string, spec: ToolSpec): FunctionToo
     ...background,
     execute: async (args, ctx) => {
       try {
-        const moving = ctx.background !== null && ctx.background !== undefined
+        const moving = ctx.background ?? null
         const fields = {
-          group, name: spec.name, args, call_id: ctx.callId, attempt: ctx.attempt, ...(moving ? { background: true } : {}),
+          group, name: spec.name, args, call_id: ctx.callId, attempt: ctx.attempt, ...(moving === null ? {} : { background: true }),
         }
         const signals = {
           signal: ctx.signal,
           interrupted: ctx.interrupted,
           steered: ctx.steered,
           aborted: (reason: unknown) => ({ type: TOOL_ABORT, why: whyOf(reason) }),
+          ...(moving === null
+            ? {}
+            : {
+                // A note read in one go with the call's `yield_info` comes before yian has moved the call, which it
+                // does within this turn of the event loop.
+                noted: (text: string) => void setImmediate(() => moving.note(text, { quiet: true }).catch(() => {})),
+              }),
         }
         const reply = await rpc.request("tool_call", fields, signals)
         if (reply.pending === true) return pending()
@@ -575,11 +600,17 @@ export interface ToolCallOptions {
   /** The call is in background mode: yian moves it to the background once its window ends, and its end comes as a
    *  note. The tool runs it to its end, never waiting a wait of its own, and may end with `backgroundEnd`. */
   readonly background?: boolean
+  /** Of a call in background mode: sends `text` to the agent while the call runs, as a quiet note, which it reads at
+   *  its next turn. One sent before the call moved, or once it ended or its worker is gone, is dropped. Never throws. */
+  readonly note?: (text: string) => void
 }
 
 /** What the worker relays of a tool call to the office tool, beside its arguments and id: its interrupt, its steer,
- *  its abort (`ToolAborted`, which says why), its attempt and whether it is in background mode. */
-export type CallSignals = Pick<ToolCallOptions, "interrupted" | "steered" | "signal" | "attempt" | "background">
+ *  its abort (`ToolAborted`, which says why), its attempt, whether it is in background mode, and then its notes. */
+export type CallSignals = Pick<
+  ToolCallOptions,
+  "interrupted" | "steered" | "signal" | "attempt" | "background" | "note"
+>
 
 /** `signals` without the ones not given, so a call made without one gets no such key. */
 function given(signals: CallSignals): CallSignals {
@@ -873,7 +904,8 @@ interface CallControls {
 
 /** The office's end of a worker's requests on `channel`: each request frame is answered in the background
  *  (`replyTo`), a tool call with an `interrupted`, a `steered` and an abort `signal` of its own, which the worker's
- *  `tool_interrupt`, `tool_steer` and `tool_abort` frames naming that request abort. */
+ *  `tool_interrupt`, `tool_steer` and `tool_abort` frames naming that request abort; one in background mode can send
+ *  its agent a `note` until it is answered. */
 export class OfficeRequests {
   /** Each tool call in flight's controls, by its request id. */
   readonly #calls = new Map<number, CallControls>()
@@ -913,10 +945,16 @@ export class OfficeRequests {
     const done = () => {
       if (id !== null && this.#calls.get(id) === call) this.#calls.delete(id)
     }
+    const note = (text: string) => {
+      if (this.#calls.get(id!) === call) this.channel.send({ type: TOOL_NOTE, id, text }).catch(() => {})
+    }
     const signals =
       call === undefined
         ? {}
-        : { interrupted: call.interrupt.signal, steered: call.steer.signal, signal: call.abort.signal }
+        : {
+            interrupted: call.interrupt.signal, steered: call.steer.signal, signal: call.abort.signal,
+            ...(frame.background === true ? { note } : {}),
+          }
     void replyTo(this.channel, frame, handlers, worker, { ...this.options, ...signals }).finally(done)
     return true
   }

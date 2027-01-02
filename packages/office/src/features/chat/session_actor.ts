@@ -225,7 +225,7 @@ export interface ActorContext {
   readonly answers: Answers
   readonly transcript: Pick<
     Transcript,
-    | "forget" | "unread" | "sentMessage" | "send" | "sends" | "withdrawn" | "keyed" | "shown" | "takes" | "messages"
+    | "forget" | "unread" | "sentMessage" | "heldBefore" | "send" | "sends" | "withdrawn" | "keyed" | "shown" | "takes" | "messages"
     | "unsent" | "waiting" | "copies" | "hasRead"
   >
   /** The office's live relay, fed each worker's live frames; the actor's `calls` reads it. */
@@ -2735,8 +2735,8 @@ export class SessionActor implements LiveCalls {
   /**
    * One of run `runId`'s background notes landed (yian's `onNote`, from the worker that runs the call, parked or not).
    * A call yian settled at a re-attach with its work possibly still running here (`settlesKeptWork`) has that work
-   * stopped. An end or a loud note is shown to clients as it lands, and a note a withdraw took is dropped from their
-   * view (`#showNote`). For the session's current run, an end or a loud note wakes the agent as a message does
+   * stopped. An end or a running call's note is shown to clients as it lands, and a note a withdraw took is dropped from
+   * their view (`#showNote`). For the session's current run, an end or a loud note wakes the agent as a message does
    * (`#wakeForNote`); a quiet one, a hold's, a refusal or a take waits for the agent's next turn. A note of a run a
    * fresh run replaced wakes nothing. Nothing once the session is ending, finished or closed.
    */
@@ -2752,10 +2752,10 @@ export class SessionActor implements LiveCalls {
   }
 
   /** Shows clients background note `frame` of run `runId`, one of the session's runs, which yian sent into the run
-   *  itself: an end or a loud note, as the transcript shows it (an instrument's note, named by its label), unread until
-   *  the run reads it, when the live relay shows it again; a note a withdraw took (`taken`) is dropped from their view,
-   *  and so is an end that a hold took back, once it is sent again. A quiet note is an action, which the chat doesn't
-   *  show. */
+   *  itself: an end, or a note the call sent while it ran, quiet or not, as the transcript shows it (an instrument's
+   *  note, named by its label), unread until the run reads it, when the live relay shows it again; a note a withdraw
+   *  took (`taken`) is dropped from their view, and so is one that a hold took back, once it is sent again. A cancel's
+   *  quiet note is an action the chat doesn't show. */
   #showNote(runId: string, frame: Frame): void {
     if (!Number.isSafeInteger(frame.seq) || !this.#ctx.store.getSession(this.sessionId)?.run_ids.includes(runId)) return
     const seq = frame.seq as number
@@ -2763,7 +2763,7 @@ export class SessionActor implements LiveCalls {
       this.#publishRemoved(messageId(runId, seq))
       return
     }
-    if ((frame.kind !== "end" && frame.kind !== "note") || frame.quiet === true) return
+    if (frame.kind !== "end" && frame.kind !== "note") return
     try {
       const message = this.#ctx.transcript.sentMessage(this.sessionId, runId, seq)
       if (message === null) return
@@ -2771,6 +2771,9 @@ export class SessionActor implements LiveCalls {
         const before = this.#endsShown.get(String(frame.handle))
         if (before !== undefined && before !== message.id) this.#publishRemoved(before)
         this.#endsShown.set(String(frame.handle), message.id)
+      } else {
+        const before = this.#ctx.transcript.heldBefore(runId, seq)
+        if (before !== null) this.#publishRemoved(before)
       }
       if (message.unread) this.#ctx.live.unreadShown(runId, message.id)
       this.#ctx.bus.publishLive({ type: "message.updated", session_id: this.sessionId, data: message })
@@ -6975,7 +6978,8 @@ export class SessionActor implements LiveCalls {
     let waits = this.#next.some(({ delivery }) => delivery.op === "send" && !actionOnly(delivery.event as RunMessage))
     const back = this.#held().sends.some((send) => this.#heldBack(send) && !actionOnly(send.event as RunMessage))
     try {
-      waits ||= this.#ctx.transcript.sends(run.runId) === "unread"
+      // A quiet note starts no turn, so the next one doesn't try again for it.
+      waits ||= this.#ctx.transcript.sends(run.runId, { quiet: false }) === "unread"
     } catch (error) {
       this.#log(`session ${this.sessionId}: its failed run can't tell what waits (${errorKind(error)})`)
     }
