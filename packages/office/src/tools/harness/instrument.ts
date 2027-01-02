@@ -16,7 +16,9 @@
  *  It comes when the turn that took the driver's message ends, when the harness waits for the owner, after the call's
  *  wait (5 seconds unless the call says, at most two minutes), or at once when a steer waits for the driver (yian's
  *  `ctx.steered`: a message it hasn't read, one sent while its model wrote the call included), with the harness still
- *  working; a call that starts with one waiting still sends its message first. A long one comes in pages.
+ *  working; a call that starts with one waiting still sends its message first. A long one comes in pages. While the
+ *  session waits on a card, a reply names each (`pending`): its kind, whether it needs an approval or an answer, who
+ *  must give it and since when, and its question.
  *
  *  **Background calls.** Where the host lets them (`background`), a `start` or `send` may move to the background (yian's
  *  background calls): in background mode it waits for its turn's end, however long, with no wait of its own, and ends
@@ -55,7 +57,7 @@ import { abortWhy } from "../../util/aborts.ts"
 import { strerror } from "../../util/errors.ts"
 import { newId } from "../../util/ids.ts"
 import { code, fence, lastLines, oneLine } from "../../util/lines.ts"
-import type { HarnessEvent } from "./adapter.ts"
+import type { Card, HarnessEvent } from "./adapter.ts"
 import { HarnessRecord, type RecordFile, type Said, loadRecords, saveNextName } from "./record.ts"
 import { type Entry as Shown, type Harness, type Parsed, parseArgs, refusalText, type Reply, type ReplyStatus,
   replyText, type ToolName, TOOLS, toolSpecs } from "./tools.ts"
@@ -84,12 +86,30 @@ export class HarnessStopping extends Error {
  *  live; ended or failed once it finished. */
 export type ThreadState = "starting" | "idle" | "busy" | "waiting" | "ended" | "failed"
 
-/** What a harness session tells its instrument, in order. Neither throws. */
+/** What a harness session waits on its human for: one card. */
+export type Pending = {
+  /** The card's question id. */
+  id: string
+  kind: Card["kind"]
+  /** An approval, which only `by` may grant, or an answer to a question. */
+  needs: "approval" | "answer"
+  /** The handle of who must answer. */
+  by: string | null
+  /** When the card was raised. */
+  since: string
+  /** The card's question, on one line, cut short; never an answer. */
+  text: string
+}
+
+/** What a harness session tells its instrument, in order. None throws. */
 export interface ThreadEvents {
   /** Each message, part and delta the session's translator writes. */
   event(e: HarnessEvent): void
   /** The session's state now. */
   state(state: ThreadState): void
+  /** Everything the session waits on now: the whole list each time, empty when nothing. Told before the state it
+   *  goes with; a session that ended or failed waits on nothing, said or not. */
+  pending(blocks: readonly Pending[]): void
 }
 
 /** One harness session as its host opened it. */
@@ -253,6 +273,8 @@ interface Entry {
   /** Who started the running turn, and the driver's message it works on (null when the owner started it). */
   turnBy: string | null
   command: string | null
+  /** What the session waits on its human for. */
+  pending: readonly Pending[]
   /** Where the driver last read the conversation. */
   read: number
   /** Woken on every change. */
@@ -471,7 +493,7 @@ export class HarnessInstrument {
     const meta = record.meta
     const entry: Entry = {
       id: meta.id, name: meta.name, record, created: meta.started, thread: null, state: "idle", error: null, open: [],
-      settled: new Set(), sent: [], turnBy: null, command: null, read: 0, waiters: new Set(),
+      settled: new Set(), sent: [], turnBy: null, command: null, pending: [], read: 0, waiters: new Set(),
       calls: Promise.resolve(), restored: false, joined: [], turnStarted: 0, turnFrom: 0,
     }
     // A position past the log's end, kept before a write of it failed, would hide what comes next.
@@ -652,8 +674,8 @@ export class HarnessInstrument {
     }
     const entry: Entry = {
       id, name, record, created: now(), thread: null, state: "starting", error: null, open: [], settled: new Set(),
-      sent: [], turnBy: null, command: null, read: 0, waiters: new Set(), calls: Promise.resolve(), restored: false,
-      joined: [], turnStarted: 0, turnFrom: 0,
+      sent: [], turnBy: null, command: null, pending: [], read: 0, waiters: new Set(), calls: Promise.resolve(),
+      restored: false, joined: [], turnStarted: 0, turnFrom: 0,
     }
     this.entries.push(entry)
     this.host.list(this.listing(entry))
@@ -692,6 +714,7 @@ export class HarnessInstrument {
     return {
       event: (e) => this.guard(entry, () => this.event(entry, e)),
       state: (state) => this.guard(entry, () => this.state(entry, state)),
+      pending: (blocks) => this.guard(entry, () => this.pending(entry, blocks)),
     }
   }
 
@@ -945,9 +968,13 @@ export class HarnessInstrument {
     const runsOn = running(entry) && o.refused === undefined
     const said = o.note ?? (o.refused === undefined ? this.defaultNote(entry, status) : undefined)
     const note = o.early && runsOn ? [this.notes.early, said].filter(Boolean).join(" ") : said
+    const pending = entry.pending.map(({ kind, needs, by, since, text }) => ({
+      kind, needs, by: this.host.label(by), since, text,
+    }))
     const reply: Reply = {
       session: entry.name, status, ...shown,
       ...(note === undefined ? {} : { note }),
+      ...(pending.length === 0 ? {} : { pending }),
       ...(entry.error === null ? {} : { error: entry.error }),
       ...(o.refused === undefined ? {} : { refused: o.refused }),
     }
@@ -994,11 +1021,22 @@ export class HarnessInstrument {
     this.wake(entry)
   }
 
+  /** What the session waits on changed; the listing says so when it starts or stops waiting on an approval. A session
+   *  that finished waits on nothing. */
+  private pending(entry: Entry, blocks: readonly Pending[]): void {
+    if (finished(entry)) return
+    const before = waitingOn(entry)
+    entry.pending = [...blocks]
+    if (waitingOn(entry) !== before) this.host.changed(entry.id)
+  }
+
   /** The session's state changed: when no turn runs, its messages settle into the record; once it finishes, the
    *  record ends. The harness's own id for it is kept once it has one. Each call whose message the turn took gets its
    *  end note, which the record keeps; one its worker let go tells the host. */
   private state(entry: Entry, state: ThreadState): void {
     entry.state = state
+    // A session that finished tells nothing more, so what it waited on goes here.
+    if (state === "ended" || state === "failed") entry.pending = []
     let ended: Sent[] = []
     if (state === "idle" || state === "ended" || state === "failed") {
       const settled = entry.open
@@ -1100,7 +1138,7 @@ export class HarnessInstrument {
         interactive: false,
         size: null,
         status: statusOf(entry.state),
-        waiting: null,
+        waiting: waitingOn(entry),
         command: entry.command,
         error: entry.state === "failed" ? entry.error : null,
         created_at: entry.created,
@@ -1178,6 +1216,11 @@ function running(entry: Entry): boolean {
 /** Whether the session has finished. */
 function finished(entry: Entry): boolean {
   return entry.state === "ended" || entry.state === "failed"
+}
+
+/** What only the owner may answer that `entry` waits on, as the listing names it: an approval, or nothing. */
+function waitingOn(entry: Entry): "approval" | null {
+  return entry.pending.some((p) => p.needs === "approval") ? "approval" : null
 }
 
 /** A state as replies and the listing name it. */

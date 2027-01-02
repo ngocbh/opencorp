@@ -1,6 +1,6 @@
 /** One Codex session the owner drives: its app-server, its thread, its transcript and its turns. */
 import path from "node:path"
-import type { Message } from "@opencorp/protocol"
+import { type Message, now } from "@opencorp/protocol"
 import { HarnessError, notWaiting, runState, writeState } from "../../runtime/sessions/state.ts"
 import { type SessionRecord, type Store, newId } from "../../runtime/store/store.ts"
 import { BROWSER_SERVER } from "../../runtime/sandbox/browser.ts"
@@ -9,7 +9,9 @@ import { browserNote } from "../../runtime/sandbox/session_browsers.ts"
 import { UnsafeProfile, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
 import { type CodexProcess, CodexStartError } from "../../tools/codex/codex.ts"
 import { RpcClosed, RpcError, nameOf } from "../../tools/codex/rpc.ts"
+import { oneLine } from "../../util/lines.ts"
 import type { ThreadEvents } from "../../tools/codex/instrument.ts"
+import type { Pending as Block } from "../../tools/harness/instrument.ts"
 import { type SentImage, harnessText } from "../../tools/harness/user.ts"
 import { type Issued, NOT_AN_OPTION, NOT_A_NUMBER, TURNLESS, Translator, Unserved, Unshowable, declined } from "../../tools/codex/translate.ts"
 import type { CodexSessions } from "./sessions.ts"
@@ -114,8 +116,11 @@ function joined(queued: readonly UserInput[][]): UserInput[] {
 /** A JSON object from the wire: `any`, since its shape is whatever Codex sent. */
 type Obj = Record<string, any>
 
-/** A server request Codex waits on: its JSON-RPC id, its card and its method. */
-export type Pending = { requestId: unknown; issued: Issued; method: string }
+/** A server request Codex waits on: its JSON-RPC id, its card, its method, and when its card was raised. */
+export type Pending = { requestId: unknown; issued: Issued; method: string; since: string }
+
+/** How much of a card's question an instrument is told. */
+const CARD_TEXT = 200
 
 /** An answer waiting for its reply to be written: `started` once its job runs, `givenUp` once the answerer stopped
  *  waiting before that. `settle` resolves with what the job made of it, or rejects with its error. */
@@ -820,7 +825,7 @@ export class CodexSession {
       return
     }
     // Registered once the card is out; an answer to it is a later job, so it can't come before this.
-    this.requests.set(key, { requestId: id, issued, method })
+    this.requests.set(key, { requestId: id, issued, method, since: now() })
     this.byRequest.set(String(id), key)
     this.#settle()
   }
@@ -1000,8 +1005,8 @@ export class CodexSession {
   }
 
   /** Writes the run state: waiting while Codex waits on a card (on the opener), busy while a turn runs or a message
-   *  waits for one, else idle. Nothing before the first load, or once the office stops or the session is ending or
-   *  closed. */
+   *  waits for one, else idle; an instrument's observer hears the cards first, so whoever the state wakes finds them.
+   *  Nothing before the first load, or once the office stops or the session is ending or closed. */
   #settle(): void {
     if (!this.#loaded || this.stopped || this.ending || this.closed) return
     const waiting = this.requests.size > 0
@@ -1010,7 +1015,24 @@ export class CodexSession {
     writeState(this.store, this.sessionId, state, waiting ? [this.author] : [], {
       fromStarting: ["idle", "busy", "waiting"],
     })
+    this.#tellPending()
     this.tell(state)
+  }
+
+  /** Tells an instrument's observer every card Codex waits on now, each with who must answer it: a question or an
+   *  elicitation needs an answer, any other card an approval. An observer that throws never reaches the session. */
+  #tellPending(): void {
+    if (this.instrument === null) return
+    const blocks = [...this.requests].map(([id, { issued, since }]): Block => {
+      const { kind, question } = issued.card
+      const needs = kind === "question" || kind === "elicitation" ? "answer" : "approval"
+      return { id, kind, needs, by: this.author, since, text: oneLine(question, CARD_TEXT) }
+    })
+    try {
+      this.instrument.observer.pending(blocks)
+    } catch (error) {
+      this.owner.log(`codex session ${this.sessionId}: its instrument didn't take what it waits on (${nameOf(error)})`)
+    }
   }
 
   /** Tells an instrument's observer the session's state; an observer that throws never reaches the session. */

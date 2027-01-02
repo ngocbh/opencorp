@@ -20,7 +20,7 @@ import type { SessionRecord } from "../../../src/runtime/store/store.ts"
 import { sameProcess, startTime } from "../../../src/util/proc.ts"
 import { isGone, waitFor } from "../../helpers.ts"
 import { fakeLlm, makeHarness, PRICES } from "./helpers.ts"
-import { type Codex, allGone, makeCodex, reopened, status } from "../codex/helpers.ts"
+import { type Codex, YES, allGone, makeCodex, openCard, questionTurn, reopened, status } from "../codex/helpers.ts"
 
 setDefaultTimeout(30_000)
 afterAll(allGone)
@@ -109,6 +109,26 @@ test("what the owner tells Codex reaches the employee's next reply, and the owne
     { author: "@minh", text: "Run the migrations." },
     { author: "codex", text: "Migrated." },
   ])
+})
+
+test("the employee's reply names the card Codex waits on and who must answer, until it is answered or the session ends", async () => {
+  const h = makeCodex()
+  h.fake.script([questionTurn(1), questionTurn(2)])
+  const { chat, call } = await employee(h)
+  const asked = [{ kind: "question", needs: "answer", by: "Hong Ngoc Bui (owner)", since: expect.any(String), text: "Go on?" }]
+  const reply = await call("start", { message: "make a" })
+  expect(reply).toMatchObject({ codex: "codex 1", status: "waiting", pending: asked })
+  const [listed] = h.office.instruments.list(chat.id)
+  expect(listed).toMatchObject({ status: "waiting", waiting: null })
+  const q = await openCard(h, listed!.id)
+  await h.sessions.answer(q.id, YES, "text", { by: "ngocbh" })
+  const answered = await call("history", { codex: "codex 1", wait: 20 })
+  expect(answered.status).toBe("idle")
+  expect("pending" in answered).toBe(false)
+  expect(await call("send", { codex: "codex 1", message: "make it again" })).toMatchObject({ status: "waiting", pending: asked })
+  const stopped = await call("stop", { codex: "codex 1" })
+  expect(stopped.status).toBe("ended")
+  expect("pending" in stopped).toBe(false)
 })
 
 test("close ends every Codex session of the chat and takes its listing out; the record says it ended", async () => {

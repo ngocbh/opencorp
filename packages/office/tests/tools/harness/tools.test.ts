@@ -16,6 +16,14 @@ test("the model names a session by the harness's kind, and the reply names it so
   expect(reply).toEqual({ claude: "claude 2", status: "idle", output: [], next: 0, more: false })
 })
 
+test("a reply names what the session waits on only when it waits on something, and the description says who answers", () => {
+  const base = { session: "claude 1", status: "waiting", output: [], next: 0, more: false } as const
+  const pending = [{ kind: "command", needs: "approval", by: "Ngoc (owner)", since: "2026-01-02T03:04:05.000Z", text: "$ make" }] as const
+  expect(JSON.parse(replyText(H, { ...base, pending })).pending).toEqual([...pending])
+  expect("pending" in JSON.parse(replyText(H, base))).toBe(false)
+  expect(toolSpecs(H).start.description).toContain("`pending`")
+})
+
 test("an empty optional text reads as left out, as a null does; a required one is still refused", () => {
   expect(parseArgs(H, "history", { claude: "claude 1", query: "", trace: true })).toEqual({
     tool: "history", session: "claude 1", from: undefined, query: undefined, trace: true, waitMs: 5_000,
