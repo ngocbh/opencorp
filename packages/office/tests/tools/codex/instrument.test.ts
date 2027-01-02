@@ -935,6 +935,144 @@ test("a start or send in background mode waits for its turn's end however long, 
   expect(m.tools.start.onYield!("r/n/9/0")).toEqual({})
 })
 
+/** A `start` that moved to the background as its turn runs, and the notes its agent got. */
+async function movedStart(m: ReturnType<typeof background>, note = (_text: string): void => {}) {
+  const notes: string[] = []
+  const options = { callId: "r/n/1/0", note: (text: string) => (notes.push(text), note(text)) }
+  const starting = m.raw("start", { message: "Clean up." }, options)
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  m.tools.start.onYield!("r/n/1/0")
+  return { starting, thread, notes }
+}
+
+const ASKS = "codex 1 needs an answer from Ngoc (owner): `Go on?`"
+const WANTS = "codex 1 needs approval from Ngoc (owner): `$ rm -r build`"
+
+test("a start in the background gets one note per block the driver hasn't been told of, and ends as it would", async () => {
+  const m = background()
+  const { starting, thread, notes } = await movedStart(m)
+  thread.events.pending([ASKED])
+  thread.events.state("waiting")
+  expect(notes).toEqual([ASKS])
+  // The same block told again, and a new one beside it.
+  thread.events.pending([ASKED])
+  thread.events.pending([ASKED, WANTED])
+  expect(notes).toEqual([ASKS, WANTS])
+  // No wait ends on a block a note told of, and a message that joins the turn isn't told again.
+  expect((await m.call("history", { codex: "codex 1", wait: 0.05 })).pending).toHaveLength(2)
+  const joined: string[] = []
+  const sending = m.raw("send", { codex: "codex 1", message: "Hurry." }, { callId: "r/n/2/0", note: (t: string) => joined.push(t) })
+  await waitFor(() => thread.sent.length === 2, { what: "the message" })
+  m.tools.send.onYield!("r/n/2/0")
+  // A new block is told once, though two calls wait on the turn.
+  thread.events.pending([{ ...WANTED, id: "q3", text: "$ ls" }])
+  expect([...notes.slice(2), ...joined]).toEqual(["codex 1 needs approval from Ngoc (owner): `$ ls`"])
+  thread.events.pending([])
+  thread.answer("Cleaned.")
+  for (const end of [await starting, await sending]) expect(endOf(end).note).toContain("completed")
+  expect(notes).toHaveLength(3)
+})
+
+test("a block a reply or a waiting history tells the driver of gets no note", async () => {
+  const m = background()
+  const { thread, notes } = await movedStart(m)
+  const reading = m.call("history", { codex: "codex 1", wait: 30 })
+  await Bun.sleep(20)
+  thread.events.pending([ASKED])
+  thread.events.state("waiting")
+  expect((await reading).pending).toHaveLength(1)
+  thread.events.pending([ASKED])
+  expect(notes).toEqual([])
+})
+
+test("a block that comes before the call moves is in the text the driver reads as it moves, and gets no note", async () => {
+  const m = background()
+  const notes: string[] = []
+  void m.raw("start", { message: "Clean up." }, { callId: "r/n/1/0", note: (text: string) => notes.push(text) })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  thread.events.pending([ASKED, WANTED])
+  thread.events.state("waiting")
+  const { label, text } = m.tools.start.onYield!("r/n/1/0")
+  expect(label).toBe("codex 1 turn")
+  expect(text!.split("\n")).toEqual(["Codex has said nothing in this turn so far.", ASKS, WANTS])
+  thread.events.pending([WANTED])
+  expect(notes).toEqual([])
+  // Moved, a block that comes back is a new one.
+  thread.events.pending([ASKED, WANTED])
+  expect(notes).toEqual([ASKS])
+})
+
+test("a start that moves while its session still opens gets a note of a block that comes after", async () => {
+  const m = background()
+  const opening = Promise.withResolvers<void>()
+  m.host.hold = opening.promise
+  const notes: string[] = []
+  void m.raw("start", { message: "Clean up." }, { callId: "r/n/1/0", note: (text: string) => notes.push(text) })
+  expect(m.tools.start.onYield!("r/n/1/0")).toEqual({})
+  opening.resolve()
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  await Bun.sleep(0)
+  thread.events.pending([ASKED])
+  expect(notes).toEqual([ASKS])
+})
+
+test("a block that comes once the call ended, its turn the owner's and going on, is left for the next wait to end on", async () => {
+  const m = background()
+  const { thread } = await started(m)
+  thread.owner("Use staging.")
+  const notes: string[] = []
+  const cancel = new AbortController()
+  const options = { callId: "r/n/2/0", signal: cancel.signal, note: (text: string) => notes.push(text) }
+  const sending = m.raw("send", { codex: "codex 1", message: "Hurry." }, options)
+  await waitFor(() => thread.sent.length === 2, { what: "the message" })
+  m.tools.send.onYield!("r/n/2/0")
+  cancel.abort(new ToolAborted("cancelled"))
+  await sending
+  thread.events.pending([ASKED])
+  expect(notes).toEqual([])
+  expect((await m.call("history", { codex: "codex 1", wait: 30 })).pending).toHaveLength(1)
+})
+
+test("a note that fails changes nothing: the session, its listing and the call's end go on", async () => {
+  const m = background()
+  const { starting, thread, notes } = await movedStart(m, () => {
+    throw new Error("the worker is gone")
+  })
+  thread.events.pending([WANTED])
+  thread.events.state("waiting")
+  expect(notes).toEqual([WANTS])
+  expect(m.host.listed.get(thread.id)!.info()).toMatchObject({ status: "waiting", waiting: "approval" })
+  expect((await m.call("history", { codex: "codex 1", wait: 0 })).pending).toHaveLength(1)
+  thread.events.pending([])
+  thread.answer("Cleaned.")
+  expect(endOf(await starting).note).toContain("completed")
+})
+
+test("a block that comes while a call's worker let it go is noted once the call is taken up again", async () => {
+  const m = background()
+  const notes: string[] = []
+  const letGo = new AbortController()
+  const first = m.raw("start", { message: "Clean up." }, { callId: "r/n/1/0", note: () => notes.push("gone"), signal: letGo.signal })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  m.tools.start.onYield!("r/n/1/0")
+  letGo.abort(new ToolAborted("detached"))
+  await first
+  thread.events.pending([ASKED])
+  thread.events.state("waiting")
+  expect(notes).toEqual([])
+  const again = m.raw("start", { message: "Clean up." }, { callId: "r/n/1/0", attempt: 2, note: (text: string) => notes.push(text) })
+  await waitFor(() => notes.length > 0, { what: "the note" })
+  expect(notes).toEqual([ASKS])
+  thread.events.pending([])
+  thread.answer("Cleaned.")
+  expect(endOf(await again).note).toContain("completed")
+  expect(notes).toHaveLength(1)
+})
+
 test("an interrupted turn, a failed one and a failed session end their calls saying so", async () => {
   const m = background()
   const starting = m.raw("start", { message: "Fix the build." })

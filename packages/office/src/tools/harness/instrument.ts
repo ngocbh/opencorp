@@ -33,6 +33,10 @@
  *  no call waits on it, its call let go, tells the host (`unattached`). A call yian settles with no call left to stop
  *  its turn (`stopDetached`) interrupts the driver's turn, at once if its worker let it go, else once it does.
  *
+ *  A card the turn comes to wait on goes to the driver as a quiet note of the call, unless a reply tells of it; one that
+ *  came before the call moved is in the text the driver reads as it moves. Each is told once. It only tells: the card
+ *  says who may answer.
+ *
  *  **Esc and cut-off calls.** A call's `interrupted` signal (the owner's Esc in the chat) interrupts the turn the call
  *  waits on, and the call replies once that turn has stopped, with what the harness did so far. `cutCalls` (the chat's
  *  run stopped: its worker died, or the cost cap stopped it) ends every wait at once, and interrupts each turn a
@@ -177,7 +181,8 @@ export interface HarnessHost {
 
 /** What a call gets beside its arguments, as yian's `ToolContext` gives them: the owner's Esc in the chat
  *  (`interrupted`), a steer waiting for the driver (`steered`), its call id, its abort (`signal`, a `ToolAborted` saying
- *  why), its attempt (above 1 when it is sent again under its id), and whether it is in background mode. */
+ *  why), its attempt (above 1 when it is sent again under its id), whether it is in background mode, and then how to
+ *  send the driver a quiet note while it runs (`note`). */
 export interface HarnessCallOptions {
   readonly interrupted?: AbortSignal
   readonly steered?: AbortSignal
@@ -185,6 +190,14 @@ export interface HarnessCallOptions {
   readonly signal?: AbortSignal
   readonly attempt?: number
   readonly background?: boolean
+  readonly note?: (text: string) => void
+}
+
+/** A `start` or `send` as yian knows it: its call id, and what it gets in background mode (`HarnessCallOptions`). */
+interface YianCall {
+  readonly id: string
+  readonly background: boolean
+  readonly note?: (text: string) => void
 }
 
 /** A tool as the model calls it: an `OfficeTool`, by its shape. `start` and `send` are resumable, and where the host
@@ -294,8 +307,8 @@ interface Entry {
 }
 
 /** A `start` or `send` of the driver's, by its yian call id: its session, its turn's end note once that turn ended or
- *  its message couldn't be sent (settling `done`), whether it moved to the background, and whether its worker let it go
- *  (`detached`). */
+ *  its message couldn't be sent (settling `done`), whether it moved to the background, whether its worker let it go
+ *  (`detached`), and how to note something to the driver while it runs, in background mode. */
 interface Sent {
   readonly id: string
   readonly entry: Entry
@@ -303,6 +316,7 @@ interface Sent {
   readonly done: PromiseWithResolvers<void>
   moved: boolean
   detached: boolean
+  note: ((text: string) => void) | undefined
 }
 
 /** How a wait ended. */
@@ -324,6 +338,8 @@ export class HarnessInstrument {
   private readonly backgroundCuts = new Set<AbortController>()
   /** The driver's `start` and `send` calls this instrument sent, by yian call id. */
   private readonly sent = new Map<string, Sent>()
+  /** The calls running now that moved to the background before their message went, by yian call id. */
+  private readonly movedEarly = new Set<string>()
   /** The background calls yian settled while their worker still had them (`stopDetached`): once it lets one go, the
    *  driver's turn it waits on stops rather than runs on. */
   private readonly settled = new Set<string>()
@@ -535,12 +551,12 @@ export class HarnessInstrument {
     const signals: Signals = background
       ? { cut: cut.signal, ...(options.signal === undefined ? {} : { abort: options.signal }) }
       : { interrupted: options.interrupted, cut: cut.signal, steered: options.steered }
-    const call = moves && options.callId !== undefined ? { id: options.callId, background } : null
+    const call = moves && options.callId !== undefined ? { id: options.callId, background, note: options.note } : null
     try {
       // Sent again under its id: it takes up the turn it sent, never sending twice. One that neither this office nor a
       // record knows may still have sent its message (its record couldn't be written, say), so it sends nothing.
       if (call !== null && (options.attempt ?? 1) > 1) {
-        const again = await this.again(call.id, background, signals)
+        const again = await this.again(call, signals)
         if (again !== null) return again
         const text = unknownNote(this.harness)
         return background ? backgroundEnd({ reply: refusalText(text), note: text }) : refusalText(text)
@@ -552,6 +568,12 @@ export class HarnessInstrument {
     } finally {
       this.cuts.delete(cut)
       this.backgroundCuts.delete(cut)
+      if (call !== null) {
+        this.movedEarly.delete(call.id)
+        // It ended, though its turn may go on: a card that comes now is the next reply's to tell.
+        const sent = this.sent.get(call.id)
+        if (sent !== undefined && sent.note === call.note) sent.note = undefined
+      }
     }
   }
 
@@ -560,7 +582,7 @@ export class HarnessInstrument {
   private async act(
     parsed: Parsed,
     signals: Signals,
-    call: { id: string; background: boolean } | null,
+    call: YianCall | null,
   ): Promise<unknown> {
     if (parsed.tool === "start") return await this.start(parsed, signals, call)
     const entry = this.entries.find((e) => e.name === parsed.session)
@@ -579,21 +601,23 @@ export class HarnessInstrument {
     })
   }
 
-  /** Call `callId`, sent again under its id: the turn it sent, waited for in background mode (`background`) or replied
+  /** Call `id`, sent again under its id: the turn it sent, waited for in background mode (`background`) or replied
    *  on at once, or its end once it came (or that its message couldn't be sent), here or in its session's record; after
    *  an office restart, that the stop cut its turn off. Null when neither knows it. */
-  private async again(callId: string, background: boolean, signals: Signals): Promise<unknown> {
-    const sent = this.sent.get(callId)
+  private async again({ id, background, note }: YianCall, signals: Signals): Promise<unknown> {
+    const sent = this.sent.get(id)
     if (sent !== undefined) {
       sent.detached = false
       sent.moved = true
+      sent.note = note
+      this.tell(sent.entry)
       if (!background) return this.reply(sent.entry, sent.text === null ? {} : { note: sent.text })
       return await this.ended(sent, signals)
     }
-    const record = this.recordOf(callId)
+    const record = this.recordOf(id)
     if (record === undefined) return null
     const { meta } = record
-    const kept = meta.calls?.find((each) => each.call === callId)?.text
+    const kept = meta.calls?.find((each) => each.call === id)?.text
     const text = kept ?? cutOffNote(this.harness, meta.name)
     return background ? backgroundEnd({ reply: text, note: text }) : text
   }
@@ -604,19 +628,42 @@ export class HarnessInstrument {
   }
 
   /** The label and text of call `callId` as it moves to the background: its session's turns (`codex 1 turn`, which
-   *  yian numbers), and the end of what the harness said in the turn so far; nothing for a call that sent nothing
-   *  yet. */
+   *  yian numbers), the end of what the harness said in the turn so far, and each card it waits on that the driver
+   *  hasn't been told of; nothing for a call that sent nothing yet. */
   private yielded(callId: string): { label?: string; text?: string } {
     const sent = this.sent.get(callId)
-    if (sent === undefined) return {}
+    if (sent === undefined) {
+      this.movedEarly.add(callId)
+      return {}
+    }
     sent.moved = true
     const { entry } = sent
     const label = `${entry.name} turn`
     const last = [...entry.open].reverse().find((m) => m.role === "assistant" && textOf(m) !== "")
     const lines = last === undefined ? "" : lastLines(textOf(last), { lines: NOTE_LINES, bytes: NOTE_BYTES })
-    if (lines === "") return { label, text: `${this.harness.title} has said nothing in this turn so far.` }
     const quote = fence(lines)
-    return { label, text: [`${this.harness.title}'s last message so far ends:`, quote, lines, quote].join("\n") }
+    const said = lines === ""
+      ? [`${this.harness.title} has said nothing in this turn so far.`]
+      : [`${this.harness.title}'s last message so far ends:`, quote, lines, quote]
+    return { label, text: [...said, ...this.news(entry)].join("\n") }
+  }
+
+  /** A line for each card `entry` waits on that the driver hasn't been told of, which whoever asks tells it. */
+  private news(entry: Entry): string[] {
+    return untold(entry).map(({ id, kind, needs, by, text }) => {
+      entry.told.add(id)
+      const what = needs === "approval" ? "approval" : "an answer"
+      // A host's text is only its name; any other is the harness's words, quoted so they never read as the office's.
+      const asked = kind === "host" ? `host ${oneLine(text, NOTE_TEXT)}` : code(oneLine(text, NOTE_TEXT))
+      return `${entry.name} needs ${what} from ${this.host.label(by)}: ${asked}`
+    })
+  }
+
+  /** Notes each card `entry` waits on that the driver hasn't been told of, once, through a call of its turn that moved to
+   *  the background; with none, the next reply tells of it. */
+  private tell(entry: Entry): void {
+    const call = entry.joined.find((sent) => sent.moved && sent.note !== undefined)
+    if (call !== undefined) for (const line of this.news(entry)) call.note!(line)
   }
 
   /** The end of `sent`'s turn, once it comes or `signals` end the call: its cancel, its time limit or its run's stop
@@ -652,7 +699,7 @@ export class HarnessInstrument {
   private async start(
     parsed: Parsed & { tool: "start" },
     signals: Signals,
-    call: { id: string; background: boolean } | null,
+    call: YianCall | null,
   ): Promise<unknown> {
     const full = this.full("starting another")
     if (full !== null) return refusalText(full)
@@ -779,7 +826,7 @@ export class HarnessInstrument {
     entry: Entry,
     parsed: Parsed & { tool: "send" },
     signals: Signals,
-    call: { id: string; background: boolean } | null,
+    call: YianCall | null,
   ): Promise<unknown> {
     let images: SentImage[]
     try {
@@ -801,7 +848,7 @@ export class HarnessInstrument {
     images: readonly SentImage[],
     waitMs: number,
     signals: Signals,
-    call: { id: string; background: boolean } | null = null,
+    call: YianCall | null = null,
   ): Promise<unknown> {
     const early = this.endedUnsent(entry, message, signals, call)
     if (early !== null) return early
@@ -818,7 +865,11 @@ export class HarnessInstrument {
     const before = entry.sent.length
     let sent: Sent | null = null
     if (call !== null) {
-      sent = { id: call.id, entry, text: null, done: Promise.withResolvers<void>(), moved: false, detached: false }
+      const moved = this.movedEarly.has(call.id)
+      sent = {
+        id: call.id, entry, text: null, done: Promise.withResolvers<void>(), moved, detached: false,
+        note: call.background ? call.note : undefined,
+      }
       this.sent.set(call.id, sent)
       try {
         entry.record.call(call.id)
@@ -835,7 +886,10 @@ export class HarnessInstrument {
       return this.reply(entry, { refused: why })
     }
     // The turn that takes it ends this call: a message mid-turn joins the turn under way.
-    if (sent !== null) entry.joined.push(sent)
+    if (sent !== null) {
+      entry.joined.push(sent)
+      this.tell(entry)
+    }
     if (sent !== null && call?.background === true) return new TurnWait(() => this.ended(sent, signals))
     // Written before the send returned, and perhaps settled already: the turn may have ended meanwhile.
     const mine = entry.sent[before]
@@ -850,12 +904,14 @@ export class HarnessInstrument {
     entry: Entry,
     message: string,
     signals: Signals,
-    call: { id: string; background: boolean } | null,
+    call: YianCall | null,
   ): string | null {
     if (call !== null && this.settled.has(call.id)) return this.reply(entry, { refused: NOT_SENT_ENDED.cancelled })
     const ended = abortWhy(signals.abort)
     if (ended === "detached" && call !== null) {
-      const sent: Sent = { id: call.id, entry, text: null, done: Promise.withResolvers<void>(), moved: false, detached: true }
+      const sent: Sent = {
+        id: call.id, entry, text: null, done: Promise.withResolvers<void>(), moved: false, detached: true, note: undefined,
+      }
       this.sent.set(call.id, sent)
       this.unsent(sent, message, LET_GO_UNSENT)
       return this.reply(entry, { refused: `not sent: ${LET_GO_UNSENT}` })
@@ -1025,8 +1081,9 @@ export class HarnessInstrument {
     this.wake(entry)
   }
 
-  /** What the session waits on changed, which may end a wait; the listing says so when it starts or stops waiting on an
-   *  approval. A session that finished waits on nothing. */
+  /** What the session waits on changed: a reply that waits on the session tells the driver of a new card, else a note
+   *  does (`tell`); the listing says so when it starts or stops waiting on an approval. A session that finished waits on
+   *  nothing. */
   private pending(entry: Entry, blocks: readonly Pending[]): void {
     if (finished(entry)) return
     const before = waitingOn(entry)
@@ -1034,7 +1091,9 @@ export class HarnessInstrument {
     const ids = new Set(blocks.map(({ id }) => id))
     for (const id of entry.told) if (!ids.has(id)) entry.told.delete(id)
     if (waitingOn(entry) !== before) this.host.changed(entry.id)
+    const read = entry.waiters.size > 0
     this.wake(entry)
+    if (!read) this.tell(entry)
   }
 
   /** The session's state changed: when no turn runs, its messages settle into the record; once it finishes, the
