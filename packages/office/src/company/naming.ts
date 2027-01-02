@@ -34,6 +34,7 @@ export function handleProblem(handle: string): string | null {
 
 /** How two handles Yian finds alike read alike (`LabelForm`), in words. */
 const ALIKE: Readonly<Record<LabelForm, string>> = {
+  bare_skeleton: "ignoring hyphens and allowing for Unicode lookalikes",
   folded: "ignoring case and width",
   skeleton: "by Unicode's confusables",
   folded_skeleton: "by Unicode's confusables, ignoring case",

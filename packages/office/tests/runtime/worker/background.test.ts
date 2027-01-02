@@ -145,7 +145,7 @@ test("a job's background labels reach the run's start: a label that reads as one
   const cases: [BackgroundLabels, string][] = [
     [
       { people: ["minh", "Slow"], reserved: {}, signers: [] },
-      "RangeError: tool `slow`'s label `slow` reads as `Slow`, one of the people",
+      "RangeError: tool `slow`'s label `slow` reads as 'Slow', one of the people",
     ],
     [
       { people: ["minh"], reserved: { slow: ["terminal_run"] }, signers: [] },

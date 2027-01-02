@@ -42,6 +42,16 @@ test("Kim and Kirn read alike: as names they may, as handles they clash", () => 
   ])
 })
 
+test("handles must still differ with their hyphens removed", () => {
+  const people = ["li-ming", "liming", "li-ming-2"].map((handle) => ({ handle, name: "Li Ming" }))
+  expect(labelProblems(people)).toEqual([{
+    index: 1,
+    field: "handle",
+    kind: "clash",
+    message: "@liming reads as @li-ming ignoring hyphens and allowing for Unicode lookalikes: Yian can't tell them apart",
+  }])
+})
+
 test("a lookalike handle is refused, though the two share a name", () => {
   const people = [
     { handle: "minh", name: "Minh" },
