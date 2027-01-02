@@ -63,6 +63,9 @@ export interface HostWait {
   /** Aborts once nothing waits any more: the client hung up, or its command was stopped. */
   readonly signal: AbortSignal
   readonly waitMs: number
+  /** Called once the connection is about to wait on a card, raised now or open already: the card's id, who must
+   *  answer it and when it was raised. Never called for a host answered with no wait. */
+  onCard?(card: { id: string; addressee: string | null; since: string }): void
 }
 
 /** Asks a person whether the session's commands may reach `host`, a public name in canonical form; `signal` aborts

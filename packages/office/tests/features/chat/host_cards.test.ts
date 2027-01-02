@@ -7,7 +7,7 @@ import { APPROVAL_NO } from "@opencorp/protocol"
 import { CompanyGit } from "../../../src/company/git.ts"
 import { HostCards, type HostCardsHost, MAX_HOST_CARDS } from "../../../src/features/chat/host_cards.ts"
 import { alwaysOption, sessionOption } from "../../../src/runtime/questions/approval.ts"
-import type { HostAnswer } from "../../../src/runtime/sandbox/proxy.ts"
+import type { HostAnswer, HostWait } from "../../../src/runtime/sandbox/proxy.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import type { QuestionRecord } from "../../../src/runtime/store/store.ts"
 import { CEO } from "../../server/helpers.ts"
@@ -85,6 +85,12 @@ async function hosts({ approver = CEO, files = {} }: { approver?: string | null;
   const h = {
     o, store, sid, told, notices, logs, state, open,
     ask: (name: string, waitMs = LONG, signal = new AbortController().signal) => cards.ask(name, { signal, waitMs }),
+    /** Asks as a caller that hears of the card it waits on does: `heard` is each card it was told of. */
+    asks(name: string, { waitMs = LONG, signal = new AbortController().signal, onCard }: Partial<HostWait> = {}) {
+      const heard: Parameters<NonNullable<HostWait["onCard"]>>[0][] = []
+      const asked = cards.ask(name, { signal, waitMs, onCard: onCard ?? ((card) => void heard.push(card)) })
+      return { asked, heard }
+    },
     closeOpen: (why: "interrupted" | "dontAsk") => cards.closeOpen(why),
     /** The open card on `name`, once there is one. */
     card: (name = HOST) => waitFor(() => open().find((q) => q.approval!.action === name), { what: `a card on ${name}` }),
@@ -473,4 +479,64 @@ test("a thread with no message inbox can't be told, so its people are", async ()
   expect(h.notices).toEqual([
     `@${CEO} allowed "${HOST}" for this session. If a command failed because it couldn't reach it, run it again.`,
   ])
+})
+
+test("an ask that waits on a card hears of it first, raised or joined: its id, who must answer and since when", async () => {
+  const h = await hosts()
+  const before = Date.now()
+  const first = h.asks(HOST)
+  const card = await h.card()
+  const joined = h.asks(HOST)
+  await waitFor(() => joined.heard.length === 1, { what: "the joined card" })
+  const told = { id: card.id, addressee: CEO, since: card.created_at }
+  expect([first.heard, joined.heard]).toEqual([[told], [told]])
+  expect(Date.parse(told.since)).toBeGreaterThanOrEqual(before - 1000)
+  expect(await waits(first.asked)).toBe(true)
+  await h.answer("session")
+  expect([await first.asked, await joined.asked]).toEqual(["allowed", "allowed"])
+  expect([first.heard, joined.heard]).toEqual([[told], [told]])
+})
+
+test("an ask answered with no card to wait on hears of none", async () => {
+  const h = await hosts()
+  const heard: unknown[] = []
+  const ask = async (name: string, wait: Partial<HostWait> = {}) => {
+    const a = h.asks(name, wait)
+    const answer = await a.asked
+    heard.push(...a.heard)
+    return answer
+  }
+  void h.ask("pypi.org")
+  await h.answer("session", "pypi.org")
+  void h.ask("files.example.com")
+  await h.answer("no", "files.example.com")
+  const gone = new AbortController()
+  gone.abort()
+  expect([
+    await ask("registry.npmjs.org"),
+    await ask("pypi.org"),
+    await ask("files.example.com"),
+    await ask("127.0.0.1"),
+    await ask(HOST, { signal: gone.signal }),
+  ]).toEqual(["allowed", "allowed", "refused", "unasked", "unasked"])
+  const names = Array.from({ length: MAX_HOST_CARDS }, (_, i) => `h${i}.example.com`)
+  const open = names.map((name) => h.ask(name))
+  await waitFor(() => h.open().length === MAX_HOST_CARDS, { what: "the cards" })
+  expect(await ask(HOST)).toBe("unasked")
+  h.closeOpen("interrupted")
+  await Promise.all(open)
+  h.store.updateSession(h.sid, { mode: "dontAsk" })
+  expect(await ask(HOST)).toBe("unasked")
+  expect(heard).toEqual([])
+})
+
+test("a caller whose card callback throws still waits for its card's answer", async () => {
+  const h = await hosts()
+  const { asked } = h.asks(HOST, {
+    onCard: () => {
+      throw new Error("no")
+    },
+  })
+  await h.answer("session")
+  expect(await asked).toBe("allowed")
 })
