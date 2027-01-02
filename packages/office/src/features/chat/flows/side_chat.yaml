@@ -4,7 +4,7 @@
 # read-only lookups only, and the person's profile, the `profile` memory the office binds,
 # in its system prompt. Older turns fold into `summary`, which the reply reads as data, in a
 # user message before the kept turns, as in chat.yaml. They fold through compact_history, which
-# counts all the history's text, the seed included; the seed isn't folded only because the
+# counts the whole history, the seed included; the seed isn't folded only because the
 # office passes the seed's cap plus 32,000 as `history_budget`. Nothing is sent to `fold_stop`: the
 # fold's summarizer reads it as its steer inbox, so Esc, which interrupts it beside `messages`, stops
 # a fold at work, keeping the history as it was.
