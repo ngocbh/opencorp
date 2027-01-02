@@ -14,12 +14,16 @@ import { actionOnly } from "../../company/chat_flow.ts"
  *  note is (its end, a lost note, a note it sent while it ran, or one sent again). */
 const NOTE_KEY = /^background:([^:]+):/
 
-/** The key of a call's end as yian sends its note, first or again. A held cancel goes again under one too, but as an
- *  action, where an end is a text. */
+/** The key of a call's end as yian sends its note, first or again. A held cancel goes again under one too, and a note it
+ *  sent while it ran (`ownKey`), but as an action, where an end is a text. */
 const END_KEY = /^background:[^:]+:end(:|$)/
 
+/** The key of a note a call sent while it ran: yian numbers each, and sends one again under an end's key once a hold
+ *  that kept it back is over (`ownKey`), as it does a cancel's. */
+const RUNNING_KEY = /^background:[^:]+:(?:\d+|(?:end|note):again:\d+)(?::shown)?$/
+
 /** How the key of an end's quiet note ends: one whose line the chat shows, and one whose line stays where the replaced
- *  run's agent read it. */
+ *  run's agent read it, as the key of a running call's quiet note read there ends too. */
 const QUIET_END = "ended"
 const SHOWN_END = "shown"
 
@@ -56,6 +60,28 @@ export function endOnce(key: string): string {
   return quiet || END_KEY.test(key) ? noteKey(handle, "end") : key
 }
 
+/** Whether `message`, sent under `key`, is a quiet note that a background call sent while it ran: its own words, where
+ *  a cancel's, sent again under such a key, starts with the head that tells its agent which call it is (`headOf`). */
+function saidRunning(message: Message, key: string | null): boolean {
+  const handle = noteHandle(key)
+  if (handle === null || !RUNNING_KEY.test(key!) || !actionOnly(message)) return false
+  return !(message.parts[0] as { summary: string }).summary.startsWith(headOf(message.author ?? "", handle))
+}
+
+/** The key that tells `message`, sent under `key`, from every other note of its call: `key`, but that of a running
+ *  call's note yian sent again once a hold ended, which reads as the call's end. */
+export function ownKey(message: Message, key: string | null): string | null {
+  if (key === null || !END_KEY.test(key) || !saidRunning(message, key)) return key
+  const handle = noteHandle(key)
+  return noteKey(handle, "note") + key.slice(noteKey(handle, "end").length)
+}
+
+/** The seq a background call's note sent under `key` was sent as before a hold took it back; null for any other. */
+export function sentAs(key: string | null | undefined): number | null {
+  const again = noteHandle(key) === null ? null : /:again:(\d+)$/.exec(key!)
+  return again === null ? null : Number(again[1])
+}
+
 /** The key a message goes under to the fresh run that answers it again: `key`, the one it was sent under there. */
 export function keptKey(key: string | number): string {
   return `${KEPT}${key}`
@@ -67,14 +93,15 @@ export function isKept(key: string | null | undefined): boolean {
 }
 
 /** `message`, sent under `key`, as the chat shows it: itself, but a background call's note without the head that tells
- *  its agent which call it is (`shownText`), a quiet note of an end as the loud one it was (`quieted`). Null for any
- *  other action, which is something a person or a call did, and no message, and for a message the replaced run shows
- *  already (`keptKey`). */
+ *  its agent which call it is (`shownText`), a quiet note of an end as the loud one it was (`quieted`), and one the call
+ *  sent while it ran as what it says. Null for any other action, which is something a person or a call did, and no
+ *  message, and for a message the replaced run shows already (`keptKey`, `readAgain`). */
 export function shownMessage(message: Message, key: string | null): Message | null {
   if (isKept(key)) return null
   const handle = noteHandle(key)
   const quiet = actionOnly(message)
-  if (quiet && key !== noteKey(handle, QUIET_END)) return null
+  const own = saidRunning(message, key) && !key!.endsWith(`:${SHOWN_END}`)
+  if (quiet && key !== noteKey(handle, QUIET_END) && !own) return null
   if (handle === null) return message
   const shown = (text: string) => ({ type: "text" as const, text: shownText(text, message.author ?? "", handle) })
   if (quiet) return { ...message, parts: [shown((message.parts[0] as { summary: string }).summary)] }
@@ -85,7 +112,7 @@ export function shownMessage(message: Message, key: string | null): Message | nu
  *  agent: the label, the handle, and `done` for a command that failed too. An end that goes on in the office's own
  *  words (`HEADING`) is those alone; any other note only loses the handle. Text with no such head is shown as it is. */
 function shownText(text: string, label: string, handle: string): string {
-  const head = `${label} (handle \`${handle}\`) `
+  const head = headOf(label, handle)
   if (!text.startsWith(head)) return text
   const rest = text.slice(head.length)
   const line = rest.indexOf("\n")
@@ -96,12 +123,19 @@ function shownText(text: string, label: string, handle: string): string {
   return `${label} ${rest}`
 }
 
+/** What yian and the office start a note about background call `handle`, signed `label`, with. */
+function headOf(label: string, handle: string): string {
+  return `${label} (handle \`${handle}\`) `
+}
+
 /** `send`, an action or a background call's note that the replaced run's agent read there, as the fresh run gets it:
- *  quiet (`quieted`), an end's line staying where that agent read it. */
+ *  quiet (`quieted`), the line of an end, or of a note the call sent while it ran, staying where that agent read it. */
 export function readAgain<T extends Carried>(send: T): T {
   const quiet = quieted(send)
   const handle = noteHandle(quiet.key)
-  return quiet.key === noteKey(handle, QUIET_END) ? { ...quiet, key: noteKey(handle, SHOWN_END) } : quiet
+  if (quiet.key === noteKey(handle, QUIET_END)) return { ...quiet, key: noteKey(handle, SHOWN_END) }
+  const shown = `:${SHOWN_END}`
+  return saidRunning(quiet.message, quiet.key) && !quiet.key!.endsWith(shown) ? { ...quiet, key: quiet.key + shown } : quiet
 }
 
 /**

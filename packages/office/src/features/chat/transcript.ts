@@ -20,8 +20,8 @@ import { INTERRUPTED_TEXT } from "../../tools/codex/translate.ts"
 import { CHUNK, HUGE_LINE } from "../../runtime/runs/reader.ts"
 import { errorName } from "../../runtime/worker/rpc.ts"
 import { replied } from "../../runtime/worker/unread_sends.ts"
-import { MAIN_CHAT } from "../../company/chat_flow.ts"
-import { endOnce, isKept, keptKey, noteHandle, shownMessage } from "../../runtime/worker/background_notes.ts"
+import { actionOnly, MAIN_CHAT } from "../../company/chat_flow.ts"
+import { endOnce, isKept, keptKey, noteHandle, ownKey, sentAs, shownMessage } from "../../runtime/worker/background_notes.ts"
 import { writtenText } from "./images.ts"
 import { type Held, type HeldSend, nothingHeld } from "./moves.ts"
 
@@ -73,14 +73,15 @@ export function tooLargeText(size: number): string {
 }
 
 /** A message sent to the chat's inbox or its queue: its send commit's seq and time, what the transcript shows of it,
- *  the key the office sent it under, if any, whether it went to the queue, and the person who sent it (`by`), if its
- *  record names one. */
+ *  the key it was sent under, if any (`ownKey`), whether it went to the queue, whether it is a quiet note, which starts
+ *  no turn, and the person who sent it (`by`), if its record names one. */
 interface Send {
   seq: number
   at: string
   message: Pick<RunMessage, "author" | "parts">
   key?: string | null
   queued?: boolean
+  quiet?: boolean
   by?: string | null
 }
 
@@ -456,11 +457,12 @@ export class Transcript {
   }
 
   /** What became of the sends to the run `runId`'s chat inbox and queue, read on from its log: `none` ever came, one
-   *  still waits `unread`, or each was `read` or taken back. */
-  sends(runId: string): "none" | "unread" | "read" {
+   *  still waits `unread` (without `quiet`, one that starts a turn), or each was `read` or taken back. */
+  sends(runId: string, { quiet = true }: { quiet?: boolean } = {}): "none" | "unread" | "read" {
     const read = safeRunId(runId) ? this.read(runId) : []
     if (read.every(({ sends, withdrawn }) => sends.size + withdrawn.size === 0)) return "none"
-    return read.some(({ sends }) => [...sends.keys()].some((seq) => !readIn(read, seq))) ? "unread" : "read"
+    const waits = (send: Send) => (quiet || send.quiet !== true) && !readIn(read, send.seq)
+    return read.some(({ sends }) => [...sends.values()].some(waits)) ? "unread" : "read"
   }
 
   /** Whether the send at `seq` of the run `runId` waits unread in its inbox (its log holds it, no take or steer has
@@ -594,6 +596,13 @@ export class Transcript {
     const same = (send: Send) => send.key != null && endOnce(send.key) === endOnce(key)
     const sent = (id: string) => this.read(id).flatMap(({ sends }) => [...sends.values()].filter(same))
     return runIds.flatMap((id) => sent(id).map((send) => messageId(id, send.seq)))
+  }
+
+  /** The id of the message that showed the note at `seq` of the run `runId` before a hold took it back, when yian sent
+   *  it again there; null for any other send. */
+  heldBefore(runId: string, seq: number): string | null {
+    const before = safeRunId(runId) ? sentAs(sendIn(this.covering(runId, seq), seq)?.key) : null
+    return before === null ? null : messageId(runId, before)
   }
 
   /** The user message of the send at `seq` of the run `runId` (session `sessionId`'s), unread or not as its log says;
@@ -1145,15 +1154,21 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
     if (record.value !== null && (queued || record.key === `${record.nodeId}.${inbox}`)) {
       if (record.sendKey !== null) state.keys.set(keep(state, record.sendKey), seq)
       let message: RunMessage | null
+      let key: string | null
+      let quiet: boolean
       try {
-        message = shownMessage(checkMessage(TypedValue.fromWire(record.value).toObject()), record.sendKey)
+        const sent = checkMessage(TypedValue.fromWire(record.value).toObject())
+        message = shownMessage(sent, record.sendKey)
+        key = ownKey(sent, record.sendKey)
+        quiet = actionOnly(sent)
       } catch (error) {
         // Only a value that isn't a Message is skipped; checkMessage refuses one with a RangeError.
         if (!(error instanceof RangeError)) throw error
         return
       }
       // A person's action, such as a /model choice, is something they did: it never shows as a message, and neither
-      // does a background call's quiet note, but for its end's, whose line shows whether or not it started a turn.
+      // does a background call's quiet note, but for its end's, and one it sent while it ran, whose line shows whether or
+      // not it started a turn.
       // What a note's agent reads stays as the log holds it.
       if (message === null) return
       const text = message.parts.findLast((part) => part.type === "text") as { text: string } | undefined
@@ -1170,8 +1185,9 @@ function fold(state: Fold, seq: number, at: string, kind: string, nodeId: string
         seq,
         at,
         message: shown as Send["message"],
-        key: record.sendKey,
+        key,
         ...(queued ? { queued } : {}),
+        ...(quiet ? { quiet } : {}),
         ...(by === null ? {} : { by }),
       }
       state.sends.set(seq, keep(state, send))

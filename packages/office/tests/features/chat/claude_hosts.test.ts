@@ -1,7 +1,7 @@
 /** One record of a chat's hosts for its terminal and its Claude Code sessions: the cards, answers and late allows of
  *  each through the chat harness, with the fake Claude Code asking as real ones do. */
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
-import { APPROVAL_NO } from "@opencorp/protocol"
+import { APPROVAL_NO, isInstrumentNote } from "@opencorp/protocol"
 import { sessionOption } from "../../../src/runtime/questions/approval.ts"
 import type { HostAnswer } from "../../../src/runtime/sandbox/proxy.ts"
 import type { FakeClaudeScript } from "../../../src/testing/fake_claude.ts"
@@ -183,6 +183,16 @@ test("a No to a host Claude Code waits on shows in its transcript, and the sessi
   expect(claude.heard.said().join("\n")).toContain(`Claude Code refused SandboxNetworkAccess: ${HOST} was refused`)
 })
 
+/** The notes the chat's transcript shows, as `[label, text]`. */
+const shown = (t: Awaited<ReturnType<typeof chatting>>) =>
+  t.h.transcript
+    .messages(t.id, t.h.store.getSession(t.id)!.run_ids)
+    .filter((message) => isInstrumentNote(message))
+    .map((message) => [
+      message.instrument!.name,
+      message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+    ] as const)
+
 /** The last tool reply the employee's model read, as its newest request holds it. */
 const toolReply = (fake: Awaited<ReturnType<typeof fakeLlm>>) =>
   JSON.parse(String((fake.requests().at(-1)!.messages as Record<string, any>[]).filter((m) => m.role === "tool").at(-1)!.content))
@@ -217,4 +227,81 @@ test("the employee's history of a Claude Code session names the host it waits on
   expect(after).toMatchObject({ claude: "claude 1", status: "idle" })
   expect("pending" in after).toBe(false)
   expect(t.h.office.instruments.list(t.id)[0]).toMatchObject({ status: "idle", waiting: null })
+})
+
+/** What a client that watched the chat shows that says `text`: each message as last sent, without the removed. */
+const live = (t: Awaited<ReturnType<typeof chatting>>, text: string) => {
+  const messages = new Map<string, string>()
+  for (const { type, session_id, data } of t.h.lives) {
+    if (session_id !== t.id) continue
+    if (type === "message.updated") messages.set(String(data.id), JSON.stringify(data.parts))
+    if (type === "message.removed") messages.delete(String(data.id))
+  }
+  return [...messages.values()].filter((parts) => parts.includes(text))
+}
+
+/** minh's chat whose Claude Code turn, in the background, waits on a host's card, its note unread and the chat at rest. */
+async function noted() {
+  const t = await chatting([[{ sleep: 1 }, { reach: HOST }, { say: "Installed." }]])
+  t.fake.script(
+    { tool_calls: [{ name: "claude_start", arguments: { message: "Install it.", wait: 0 } }] },
+    { content: "Handed over." },
+  )
+  await t.h.harness.prompt(t.id, "Hand it to Claude Code.", { by: CEO })
+  await waitFor(() => texts(t.h, t.id).includes("Handed over."), { what: "the employee's reply" })
+  const asked = await t.card()
+  const notes = () => shown(t).filter(([, text]) => text.includes("needs approval"))
+  await waitFor(() => notes().length === 1, { what: "the note" })
+  return { ...t, asked, notes }
+}
+
+test("the employee's run gets one quiet note of the host its background Claude Code turn waits on, which the chat shows and its next turn reads", async () => {
+  const t = await noted()
+  const line = `claude 1 needs approval from Hong Ngoc Bui (owner): host ${HOST}`
+  // Signed by its tool: it moved before its session had a name.
+  expect(t.notes()).toEqual([["claude_start 1", line]])
+  await Bun.sleep(300)
+  // Quiet: the person has the card, so the employee isn't woken.
+  const before = t.fake.requests().length
+  expect(JSON.stringify(t.fake.requests())).not.toContain("needs approval")
+  t.fake.script({ content: "It waits for you." })
+  await t.h.harness.prompt(t.id, "Where is it at?", { by: CEO })
+  await waitFor(() => texts(t.h, t.id).includes("It waits for you."), { what: "the next reply" })
+  expect(t.fake.requests()).toHaveLength(before + 1)
+  expect(JSON.stringify(t.fake.requests().at(-1)).split("needs approval")).toHaveLength(2)
+  // The note isn't the call's end, which comes as it would.
+  t.fake.script({ content: "It is installed." })
+  await t.answer(t.asked.id, sessionOption([HOST]))
+  await waitFor(() => texts(t.h, t.id).includes("It is installed."), { what: "the reply to the turn's end" })
+  expect(shown(t).map(([, text]) => text.split("\n")[0])).toEqual([line, "claude 1: the turn on `Install it.` completed"])
+})
+
+test("a host's note that Esc holds back goes with the person's next message, and shows once", async () => {
+  const t = await noted()
+  await t.h.harness.interrupt(t.id, { by: CEO })
+  await waitFor(() => t.notes().length === 0, { what: "the hold to take it back" })
+  t.fake.script({ content: "It waits for you." })
+  await t.h.harness.prompt(t.id, "Where is it at?", { by: CEO })
+  await waitFor(() => texts(t.h, t.id).includes("It waits for you."), { what: "the next reply" })
+  expect(t.notes()).toHaveLength(1)
+  expect(JSON.stringify(t.fake.requests().at(-1)).split("needs approval")).toHaveLength(2)
+  expect(live(t, "needs approval")).toHaveLength(1)
+})
+
+test("a host's note whose reply fails goes to each fresh run, which reads it once, and shows once", async () => {
+  const t = await noted()
+  const before = t.fake.requests().length
+  t.fake.script({ error: 400 }, { error: 400 }, { content: "It waited for you." })
+  const runs = () => t.h.store.getSession(t.id)!.run_ids.length
+  for (const text of ["Where is it at?", "And now?"]) {
+    const had = runs()
+    await t.h.harness.prompt(t.id, text, { by: CEO })
+    await waitFor(() => runs() > had && status(t.h, t.id) === "idle", { what: "the fresh run" })
+  }
+  await t.h.harness.prompt(t.id, "Try once more.", { by: CEO })
+  await waitFor(() => texts(t.h, t.id).includes("It waited for you."), { what: "the reply" })
+  const asked = t.fake.requests().slice(before).map((request) => JSON.stringify(request).split("needs approval").length - 1)
+  expect(asked).toEqual([1, 1, 1])
+  expect(t.notes()).toHaveLength(1)
+  expect(live(t, "needs approval")).toHaveLength(1)
 })

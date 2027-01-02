@@ -373,23 +373,46 @@ test.each([
   expect(fake.requests().map((request) => request.model)).toEqual(["stub-2"])
 })
 
-test("a background call's quiet note shows only when it is its end's, which shows as a loud one does", async () => {
+test("a background call's quiet note shows when it is its end's, as a loud one does, or one the call sent while it ran", async () => {
   const runs = tempDir()
   const job = await waitingChat(await fakeLlm(), "chat", {}, { runs })
-  const quiet = (id: string, key: string): Delivery => {
-    const summary = `${id} said\n\nwhole`
+  // Yian and the office start a quiet note about the call with its head; what the call itself sent has none.
+  const quiet = (id: string, key: string, head = ` (handle \`${id}\`)`): Delivery => {
+    const summary = `shell ${id}${head} said\n\nwhole`
     const action = { type: "action", tool: "background", summary, arguments: { handle: id, tool: "terminal_run" } }
     const event = { role: "user", author: `shell ${id}`, parts: [action] }
     return { id, op: "send", inbox: "messages", event, key, by: { kind: "tool", name: "terminal_run" } }
   }
   // Yian sends a held cancel again under an end's key.
   const sends = ["1:ended", "2:cancelled", "3:end:again:40", "4:stopped", "5:lost", "6:shown"]
-  await apply(job, await fakeLlm(), sends.map((key) => quiet(key[0]!, `background:${key}`)))
+  // A note held, then sent again, goes under an end's key too; one a replaced run's agent read shows there.
+  const ran = ["7:1", "8:end:again:41", "9:2:shown"]
+  await apply(job, await fakeLlm(), [
+    ...sends.map((key) => quiet(key[0]!, `background:${key}`)),
+    ...ran.map((key) => quiet(key[0]!, `background:${key}`, "")),
+  ])
   const seen = () => messages(runs, newId(), ["r1"]).map((m) => [m.unread, m.instrument, m.parts.map((p) => (p as { text: string }).text)])
-  const line = (unread: boolean, id: string) => [unread, { id, name: `shell ${id}` }, [`${id} said\n\nwhole`]]
-  expect(seen()).toEqual([line(true, "1")])
+  const line = (unread: boolean, id: string) => [unread, { id, name: `shell ${id}` }, [`shell ${id} said\n\nwhole`]]
+  expect(seen()).toEqual([line(true, "1"), line(true, "7"), line(true, "8")])
   await advance(job, await fakeLlm(), [])
-  expect(seen()).toEqual([line(false, "1")])
+  expect(seen()).toEqual([line(false, "1"), line(false, "7"), line(false, "8")])
+})
+
+test("a running call's note sent again after a hold starts no turn, and is no copy of the call's end, which a fresh run got", async () => {
+  const runs = tempDir()
+  const old = await waitingChat(await fakeLlm(), "chat", {}, { runs })
+  const fresh = await waitingChat(await fakeLlm(), "chat", {}, { runs, runId: "r2" })
+  const note = (id: string, key: string, parts: object[]): Delivery =>
+    ({ id, op: "send", inbox: "messages", event: { role: "user", author: "shell 1", parts }, key, by: { kind: "tool", name: "terminal_run" } }) as Delivery
+  const waits = [{ type: "action", tool: "background", summary: "shell 1 waits", arguments: { handle: "1" } }]
+  await apply(old, await fakeLlm(), [note("n", "background:1:end:again:40", waits)])
+  await apply(fresh, await fakeLlm(), [note("e", "background:1:end", [{ type: "text", text: "over" }])])
+  const transcript = new Transcript(runs)
+  // It starts no turn, as the end does.
+  const sends = (id: string) => [transcript.sends(id), transcript.sends(id, { quiet: false })]
+  expect([sends("r1"), sends("r2")]).toEqual([["unread", "read"], ["unread", "unread"]])
+  const [sent] = messages(runs, newId(), ["r1"], { transcript })
+  expect(transcript.copies(["r2"], "r1", Number(sent!.id.split(":")[1]))).toEqual([])
 })
 
 test("a user message can name its author", async () => {

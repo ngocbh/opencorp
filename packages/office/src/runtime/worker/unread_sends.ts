@@ -10,7 +10,7 @@ import {
   type RunLogEntry,
   TypedValue,
 } from "@ngocbh/yian/run"
-import { endOnce, isKept, keptKey, noteHandle, owed, readAgain, stopNote, stoppedCalls } from "./background_notes.ts"
+import { endOnce, isKept, keptKey, noteHandle, owed, ownKey, readAgain, stopNote, stoppedCalls } from "./background_notes.ts"
 import type { Seed } from "./job.ts"
 import { actionOnly, MAIN_CHAT, modelAction } from "../../company/chat_flow.ts"
 
@@ -63,7 +63,9 @@ export function carriedOver(
     ...sends.unread.filter(({ at }) => !without.includes(at)),
     ...sends.cut.filter((send) => !waits(send)).map((send) => ({ ...send, key: key(send) })),
     ...owed(log, calls).map((note) => ({ ...note, from: note.at })),
-  ].sort((a, b) => a.at - b.at)
+  ]
+    .map((send) => ({ ...send, key: ownKey(send.message, send.key) }))
+    .sort((a, b) => a.at - b.at)
   const ended = stoppedCalls({ ...run, background: calls }, records)
   moves.push(...ended.map((call) => ({ ...stopNote(call, run.lastSeq ?? 0), from: null })))
   return { moves, kept: sends.cut.filter(waits), took, reply }

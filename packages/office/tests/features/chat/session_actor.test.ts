@@ -755,6 +755,7 @@ function spyTranscript(o: ChatOffice, seen: string[]): ActorContext["transcript"
     forget: (runIds) => void seen.push(`transcript ${[...runIds].join(" ")}`),
     unread: (runId, seq) => o.transcript.unread(runId, seq),
     sentMessage: (sessionId, runId, seq) => o.transcript.sentMessage(sessionId, runId, seq),
+    heldBefore: (runId, seq) => o.transcript.heldBefore(runId, seq),
     send: (runId, seq) => o.transcript.send(runId, seq),
     withdrawn: (runId, inbox, seq) => o.transcript.withdrawn(runId, inbox, seq),
     sends: (runId) => o.transcript.sends(runId),
@@ -1910,6 +1911,7 @@ async function movingChat(o: ChatOffice) {
     forget: (runIds) => o.transcript.forget(runIds),
     unread: (runId, seq) => o.transcript.unread(runId, seq),
     sentMessage: (sessionId, runId, seq) => o.transcript.sentMessage(sessionId, runId, seq),
+    heldBefore: (runId, seq) => o.transcript.heldBefore(runId, seq),
     send: (runId, seq) => (seq === 7 ? { inbox: "messages", by: CEO, state: "unread" } : o.transcript.send(runId, seq)),
     withdrawn: (_runId, inbox, seq) =>
       logged.taken && inbox === "messages" && seq === 7 ? { message: ROME, by: CEO } : null,
