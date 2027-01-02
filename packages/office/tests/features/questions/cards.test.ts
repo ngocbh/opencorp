@@ -1713,9 +1713,9 @@ test.each([false, true])(`${SWITCHED} [restart %p]`, async (restart) => {
   const side = await chat(h, q, "why?", 1)
   h.store.updateSession(side.id, { cost: 6 })
   await h.harness.setModel(side.id, "second", "stub-5")
-  expect(await Promise.all(["rome", "oslo", "lima"].map((text) => h.harness.prompt(side.id, text)))).toEqual([
-    "queued", "queued", "queued",
-  ])
+  // Without a sender each prompt looks up the CEO before it reaches the actor. Those reads can finish out of order.
+  const sends = ["rome", "oslo", "lima"].map((text) => h.harness.prompt(side.id, text, { by: CEO }))
+  expect(await Promise.all(sends)).toEqual(["queued", "queued", "queued"])
   await waitFor(() => held(h, side.id), { what: "the hold at the cap" })
   if (restart) {
     await h.reopen()
