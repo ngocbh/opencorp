@@ -226,6 +226,23 @@ async function atTurnAtWork() {
   return { fake, o, sid, actor, tidy, turn, kill }
 }
 
+test("a chat at its turn with another node at work still reads idle after an office restart", async () => {
+  const { fake, o, sid, actor, tidy, turn } = await atTurnAtWork()
+  await turn(1)
+  const { pgid } = o.registry.get(sid)!
+  actor.close()
+  process.kill(-pgid, "SIGKILL")
+  await waitFor(() => o.registry.get(sid) === undefined, { what: "the worker to exit" })
+  fake.script(tidy)
+  const next = makeActor(o, sid)
+  await next.restore()
+  await fake.waitForRequests(2)
+  expect(status(o, sid)).toBe("idle")
+  fake.release()
+  await waitFor(() => !next.hasWorker, { what: "the chat at rest" })
+  expect(status(o, sid)).toBe("idle")
+})
+
 test("a chat whose worker is lost at its turn, another node at work beside its take, still reads idle", async () => {
   const { fake, o, sid, actor, tidy, turn, kill } = await atTurnAtWork()
   const lose = async (asked: number) => {

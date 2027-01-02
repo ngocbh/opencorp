@@ -513,6 +513,24 @@ function loggedStops(log: string, after: number, person: string | null, thread: 
   return stopped
 }
 
+/** A turn waiting beside another step when the office stopped. Only a run at rest lists its waits in
+ *  the inspection. A worker resuming the other step won't announce the existing wait again. */
+function waitingTurn(log: string, chat: ChatFlow, inspection: RunInspection): Wait[] | null {
+  if (inspection.inFlight.length === 0 || chat.turnWorks(inspection.inFlight)) return null
+  if (inspection.unread.some(({ inbox }) => inbox === chat.inbox || inbox === chat.queue)) return null
+  const kinds = ["node_waiting", "node_woken", "node_succeeded"]
+  try {
+    for (const entry of iterRunRecordsBackwards(log, { kinds, maxLineBytes: LINE_CAP })) {
+      const node = entry.nodeId
+      if (!node || !chat.isTurn(node)) continue
+      if (entry.kind !== "node_waiting") return null
+      const { callIds } = entry.envelope.record as { callIds: readonly string[] }
+      return callIds.map((call_id) => ({ node, call_id, tool: "take", inbox: null, deadline: null, settled: false }))
+    }
+  } catch {}
+  return null
+}
+
 /** The kinds of step that finish a call: a model's reply or a tool's result. */
 const FINISHED_STEPS: ReadonlySet<unknown> = new Set(["model_call", "tool_result"])
 
@@ -2248,9 +2266,10 @@ export class SessionActor implements LiveCalls {
     return this.#escs?.every(({ reply }) => reply !== null && "seq" in reply && reply.turn_over !== true) ?? false
   }
 
-  /** Whether Esc's last `interrupt` has no answer yet: its reply, or the closing rule, settles it. */
+  /** Whether the interrupt is on its way, including an Esc from before a restart that the worker
+   *  can't take yet. An answer mustn't overtake it and let the stopped reply go on. */
   #interrupting(): boolean {
-    return this.#interrupt !== null && !this.#interrupt.done
+    return this.#untoldEsc?.run_id === this.#runId || (this.#interrupt !== null && !this.#interrupt.done)
   }
 
   /** Whether the model's question (`ask_question`) or an approval card on a call is open on the current run, or
@@ -3312,6 +3331,9 @@ export class SessionActor implements LiveCalls {
         this.#arm(this.#waits ?? [])
       }
       return
+    }
+    if (spec.chat && !ending && (status === "crashed" || status === "stopped")) {
+      this.#waits = waitingTurn(this.#logOf(runId), spec.chat, inspection)
     }
     // The run can stop one turn and begin the queued one before the office hears back. Don't stop both.
     const pending = this.#untoldEsc
