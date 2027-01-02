@@ -60,11 +60,12 @@ export class HostCards {
   }
 
   /** Whether the chat's commands may reach `host`: as its card was answered in this chat, or as the employee's list at
-   *  HEAD says, else as the approver answers within `waitMs`, on the one card every connection to the host shares.
+   *  HEAD says, else as the approver answers within `waitMs`, on the one card every connection to the host shares,
+   *  which `onCard` hears of before the wait.
    *  `unasked` when it isn't a public name, the mode is `dontAsk`, `MAX_HOST_CARDS` are open, or nobody may answer;
    *  `closed` when its card closes meanwhile with no person's answer.
    *  Never rejects: what can't be read or stored is refused, as unasked. */
-  async ask(host: string, { signal, waitMs }: HostWait): Promise<HostAnswer> {
+  async ask(host: string, { signal, waitMs, onCard }: HostWait): Promise<HostAnswer> {
     const name = publicName(host)
     if (name === null) return "unasked"
     try {
@@ -88,7 +89,13 @@ export class HostCards {
       if (state.kind === "allowed" || state.kind === "refused") return state.kind
       if (this.#host.session().mode === "dontAsk" || signal.aborted) return "unasked"
       const card = state.kind === "open" ? state.card : this.#raise(name, offer)
-      return card === null ? "unasked" : await this.#answer(card.id, { signal, waitMs })
+      if (card === null) return "unasked"
+      try {
+        onCard?.({ id: card.id, addressee: card.addressee, since: card.created_at })
+      } catch (error) {
+        this.#log(`a caller didn't take the host card it waits on (${errorName(error)})`)
+      }
+      return await this.#answer(card.id, { signal, waitMs })
     } catch (error) {
       this.#log(`a host can't be asked about (${errorName(error)})`)
       return "unasked"

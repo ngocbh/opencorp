@@ -17,7 +17,10 @@
  *  **Its hosts.** Where the employee's `network.ask` is on, a host its commands reach that isn't listed is asked about
  *  in the chat it works for, as the chat's terminal asks, and one answer serves both (`SessionHarness.askHost`). Claude
  *  Code never says that a command stopped waiting (2.1.325 and 2.1.348 cancel no request), so the session gives an ask
- *  up itself once no tool call runs: an allow that comes later is then late, and the employee is told of it. */
+ *  up itself once no tool call runs: an allow that comes later is then late, and the employee is told of it. While an
+ *  ask waits on its card, the session waits on the card's addressee and tells its instrument the host; that follows the
+ *  ask, not the card, so it ends when Claude Code stops waiting, whatever the answer. A host refused, or not answered
+ *  in time, leaves a line in the transcript. */
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -45,14 +48,14 @@ import {
 } from "../../runtime/sandbox/harness_temp.ts"
 import { type BrowserInstall, browserInstall } from "../../runtime/sandbox/browser.ts"
 import { SessionBrowsers, browserNote } from "../../runtime/sandbox/session_browsers.ts"
-import type { HostAnswer, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
+import type { HostAnswer, HostWait, OfficeProxy } from "../../runtime/sandbox/proxy.ts"
 import { bunRuntime } from "../../platform.ts"
 import { type OfficePaths as SandboxOfficePaths, UnsafeProfile, UnsafeWorkspace } from "../../runtime/sandbox/policy.ts"
 import { checkFolder } from "../../runtime/sessions/folder.ts"
 import type { SessionHarness } from "../../runtime/sessions/harness.ts"
 import { type HarnessThread, employeePermission } from "../../runtime/sessions/permission.ts"
 import { instructions } from "../../runtime/sessions/speakers.ts"
-import { HarnessError, continueFirst, notWaiting, resumable, writeState } from "../../runtime/sessions/state.ts"
+import { HarnessError, continueFirst, notWaiting, resumable, runState, writeState } from "../../runtime/sessions/state.ts"
 import { LIVE, type SessionRecord, type Store } from "../../runtime/store/store.ts"
 import { workerEnv } from "../../runtime/worker/spawn.ts"
 import type { OfficePaths } from "../../util/home.ts"
@@ -63,6 +66,7 @@ import {
   ClaudeMissing,
   ClaudeProcess,
   ClaudeStartError,
+  NETWORK_TOOL,
   READ_ONLY_FIX,
   SOCAT_MISSING,
   ClaudeSandboxUnavailable,
@@ -78,7 +82,7 @@ import { prepareSocat } from "../../tools/claude/socat.ts"
 import { type Msg, nameOf } from "../../tools/claude/stream.ts"
 import { Translator } from "../../tools/claude/translate.ts"
 import type { HarnessEvent } from "../../tools/harness/adapter.ts"
-import type { ThreadEvents, ThreadState } from "../../tools/harness/instrument.ts"
+import type { Pending, ThreadEvents, ThreadState } from "../../tools/harness/instrument.ts"
 import { type SentImage, harnessText } from "../../tools/harness/user.ts"
 
 /** What the Claude Code sessions use of the office; `Office` has all of it. */
@@ -113,6 +117,8 @@ export type ClaudeSessionsOptions = {
   closeGraceMs?: number
   /** Milliseconds an end waits for an interrupted turn to stop (default `STOP_WAIT_MS`). */
   stopWaitMs?: number
+  /** Milliseconds a host Claude Code asks about waits for its answer (default `CLAUDE_HOST_WAIT_MS`). */
+  hostWaitMs?: number
   /** Where warnings go (default `console.error`). */
   log?: (line: string) => void
   /** The platform Claude Code's sandbox runs on (default `process.platform`). */
@@ -159,6 +165,7 @@ export class ClaudeSessions {
   readonly idleMs: number
   readonly closeGraceMs: number
   readonly stopWaitMs: number
+  readonly hostWaitMs: number
   readonly #claude: string | undefined
   readonly #env: () => Record<string, string>
   readonly #environ: Record<string, string | undefined>
@@ -196,6 +203,7 @@ export class ClaudeSessions {
     this.idleMs = options.idleMs ?? IDLE_MS
     this.closeGraceMs = options.closeGraceMs ?? CLOSE_GRACE_MS
     this.stopWaitMs = options.stopWaitMs ?? STOP_WAIT_MS
+    this.hostWaitMs = options.hostWaitMs ?? CLAUDE_HOST_WAIT_MS
     this.log = options.log ?? ((line) => console.error(line))
   }
 
@@ -545,9 +553,26 @@ export class ClaudeSessions {
     return proc
   }
 
-  /** What the chat `live` works for says of `host`; `unasked` for one no chat can ask about. */
+  /** What the chat `live` works for says of `host`; `unasked` for one no chat can ask about. `live` waits on the card
+   *  from when the ask does until it settles, and its transcript says why a host its command still waits for didn't
+   *  connect. */
   async #askHost(live: ClaudeSession, host: string, signal: AbortSignal): Promise<HostAnswer> {
-    return (await this.office.harness?.askHost?.(live.chat, host, { signal, waitMs: CLAUDE_HOST_WAIT_MS })) ?? "unasked"
+    const ask = {}
+    const waitMs = this.hostWaitMs
+    const wait: HostWait = { signal, waitMs, onCard: (card) => live.hostAsked(ask, host, card) }
+    try {
+      const answer = (await this.office.harness?.askHost?.(live.chat, host, wait)) ?? "unasked"
+      // One given up has no command left to explain.
+      if (!signal.aborted) {
+        if (answer === "refused") live.hostRefused(`${host} was refused`)
+        if (answer === "unanswered") {
+          live.hostRefused(`nobody answered for ${host} within ${waitMs / 1000} seconds, and its card stays open`)
+        }
+      }
+      return answer
+    } finally {
+      live.hostSettled(ask)
+    }
   }
 
   /** Drops `live` once it finished, and its temp, programs, instructions and MCP folders; its browser's route ends,
@@ -615,6 +640,9 @@ export class ClaudeSessions {
   }
 }
 
+/** A host an ask of Claude Code's waits on: its card in the chat, who must answer it, and since when. */
+type HostWaited = { host: string; card: string; addressee: string | null; since: string }
+
 /** One live Claude Code session: its process (none while idle-stopped), its translator, the messages Claude Code
  *  hasn't finished with, and its state as the store and its instrument see it. */
 export class ClaudeSession {
@@ -641,6 +669,8 @@ export class ClaudeSession {
    *  meanwhile, which are never written. */
   readonly #unsent = new Set<string>()
   readonly #dropped = new Set<string>()
+  /** The hosts whose cards Claude Code waits on now, by ask. */
+  readonly #hosts = new Map<object, HostWaited>()
   #state: ThreadState = "starting"
   #starting: Promise<ClaudeProcess> | null = null
   /** The Claude Code being started, which an end or an office stop kills. */
@@ -797,6 +827,29 @@ export class ClaudeSession {
     }
   }
 
+  /** `ask`, one of Claude Code's about `host`, waits on `card` from now until `hostSettled`: the session waits on who
+   *  must answer it, and its instrument hears the host. */
+  hostAsked(ask: object, host: string, card: { id: string; addressee: string | null; since: string }): void {
+    if (this.over) return
+    this.#hosts.set(ask, { host, card: card.id, addressee: card.addressee, since: card.since })
+    this.#tellPending()
+    this.#update({ hosts: true })
+  }
+
+  /** `ask` got its answer or was given up: the session no longer waits on its card, which may still be open. */
+  hostSettled(ask: object): void {
+    if (!this.#hosts.delete(ask) || this.#finished) return
+    this.#tellPending()
+    this.#update({ hosts: true })
+  }
+
+  /** Says in the transcript that a host didn't connect and `why`, as a call Claude Code refused reads. Only while a
+   *  turn runs: the line would start one. */
+  hostRefused(why: string): void {
+    if (this.over || this.translator.turn === null) return
+    this.translator.line({ type: "system", subtype: "permission_denied", tool_name: NETWORK_TOOL, decision_reason: why })
+  }
+
   /** Ends the session: a running turn is interrupted (waited on, at most `stopWaitMs`), then Claude Code closes. */
   end(): Promise<void> {
     if (this.#finished) return Promise.resolve()
@@ -945,6 +998,11 @@ export class ClaudeSession {
     await Promise.all([proc?.kill(), ...this.#others()])
     this.#pending.clear()
     this.#unsent.clear()
+    if (this.#hosts.size > 0) {
+      // Its asks settle after this, and then tell nothing.
+      this.#hosts.clear()
+      this.#tellPending()
+    }
     try {
       this.#store.updateSession(this.sessionId, { ...notWaiting(status), harness_turn_id: null })
     } catch (failure) {
@@ -954,19 +1012,23 @@ export class ClaudeSession {
     if (tell) this.#tell(status)
   }
 
-  /** The state from the turn and the messages waiting: busy while either, else idle; stored and told as it changes,
-   *  and the idle stop armed once idle. */
-  #update(): void {
+  /** The state from the hosts waited on, the turn and the messages waiting: waiting while a host's card is (on who
+   *  must answer each), else busy while a turn runs or a message waits, else idle; stored and told as it changes, and
+   *  the idle stop armed once idle. With `hosts`, the hosts waited on changed, so who it waits on is stored again. */
+  #update({ hosts = false }: { hosts?: boolean } = {}): void {
     if (this.translator.turn === null) this.#stopped?.()
     if (this.#finished || this.#ending !== null) return
     if (this.#state === "starting" && this.proc === null) {
       // A message sent before the first start finished: the turn runs once it does.
       return
     }
-    const state: ThreadState = this.running ? "busy" : "idle"
-    if (state === this.#state) return
+    const state: ThreadState = runState({ waiting: this.#hosts.size > 0, running: this.running })
+    const changed = state !== this.#state
+    if (!changed && !hosts) return
     this.#state = state
-    writeState(this.#store, this.sessionId, state, [], { fromStarting: ["idle", "busy"] })
+    const waitingOn = [...this.#hosts.values()].map((waited) => waited.addressee)
+    writeState(this.#store, this.sessionId, state, waitingOn, { fromStarting: ["idle", "busy", "waiting"] })
+    if (!changed) return
     this.#tell(state)
     if (state === "idle") this.#armIdle()
     else this.#clearIdle()
@@ -1011,6 +1073,20 @@ export class ClaudeSession {
       for (const key of ["input_tokens", "cached_input_tokens", "output_tokens"] as const) this.#usage[key] += e.usage[key]
       this.#store.updateSession(session_id, { harness_usage: { ...this.#usage } })
     } else if (e.type === "model") this.#store.updateSession(session_id, { harness_model: e.model })
+  }
+
+  /** Tells the instrument every host Claude Code waits on now, one item per card, each an approval its addressee
+   *  gives; before the state it goes with. An observer that throws never reaches the session. */
+  #tellPending(): void {
+    const blocks = new Map<string, Pending>()
+    for (const { host, card, addressee, since } of this.#hosts.values()) {
+      if (!blocks.has(card)) blocks.set(card, { id: card, kind: "host", needs: "approval", by: addressee, since, text: host })
+    }
+    try {
+      this.instrument.observer.pending([...blocks.values()])
+    } catch (error) {
+      this.#owner.log(`claude session ${this.sessionId}: its instrument didn't take what it waits on (${nameOf(error)})`)
+    }
   }
 
   /** Tells the instrument the session's state; an observer that throws never reaches the session. */

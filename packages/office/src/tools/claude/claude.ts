@@ -108,7 +108,7 @@ export const START_TIMEOUT_MS = 30_000
 export const CLOSE_GRACE_MS = 5_000
 /** The tool Claude Code's sandbox names when it asks about a host (2.1.325 and 2.1.348, measured): its input is the host
  *  alone, with no port. */
-const NETWORK_TOOL = "SandboxNetworkAccess"
+export const NETWORK_TOOL = "SandboxNetworkAccess"
 /** Milliseconds an `interrupt` has to answer. */
 const CONTROL_TIMEOUT_MS = 30_000
 /** Milliseconds Claude Code has, after SIGTERM, to stop its commands' process trees and exit, before its group is

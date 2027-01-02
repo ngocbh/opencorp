@@ -7,7 +7,7 @@ import { onTestFinished, spyOn } from "bun:test"
 import { type ClaudeSessionsOptions, ClaudeSessions } from "../../../src/features/claude/sessions.ts"
 import type { SessionRecord, Store } from "../../../src/runtime/store/store.ts"
 import type { HarnessEvent } from "../../../src/tools/harness/adapter.ts"
-import type { ThreadEvents, ThreadState } from "../../../src/tools/harness/instrument.ts"
+import type { Pending, ThreadEvents, ThreadState } from "../../../src/tools/harness/instrument.ts"
 import { type FakeClaudeScript, installFakeClaude } from "../../../src/testing/fake_claude.ts"
 import { killGroup, sameProcess } from "../../../src/util/proc.ts"
 import { person } from "../../company/helpers.ts"
@@ -100,10 +100,13 @@ export async function chatOf(h: Claude): Promise<SessionRecord> {
   return h.store.createSession(sessionRow({ cwd: h.workspace, repo_commit: head, opened_by: "ngocbh", connection: "office" }))
 }
 
-/** What an instrument hears of its session: each event and each state, in order. */
+/** What an instrument hears of its session: each event, each state and each list of what it waits on (`waits`), in
+ *  order; `waitingOn` is how many items the last list held each time it heard the session wait. */
 export class Heard implements ThreadEvents {
   readonly events: HarnessEvent[] = []
   readonly states: ThreadState[] = []
+  readonly waits: Pending[][] = []
+  readonly waitingOn: number[] = []
 
   event(e: HarnessEvent): void {
     this.events.push(e)
@@ -111,9 +114,12 @@ export class Heard implements ThreadEvents {
 
   state(state: ThreadState): void {
     this.states.push(state)
+    if (state === "waiting") this.waitingOn.push(this.waits.at(-1)?.length ?? 0)
   }
 
-  pending(): void {}
+  pending(blocks: readonly Pending[]): void {
+    this.waits.push([...blocks])
+  }
 
   /** The user and assistant messages heard, as their texts joined, in order. */
   said(): string[] {
