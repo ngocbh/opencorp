@@ -8,6 +8,7 @@ import { now, OFFICE, Session } from "@opencorp/protocol"
 import { COULDNT_RESUME, COULDNT_START, STOPPED } from "../../../src/runtime/runs/outcomes.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { newId, type SessionRecord } from "../../../src/runtime/store/store.ts"
+import { readUntoldEsc, writeNotesHeld } from "../../../src/features/chat/moves.ts"
 import { NO_SUMMARIES, threadStuckNote, unusableNote } from "../../../src/features/chat/session_actor.ts"
 import { SEED_FILE } from "../../../src/features/questions/side.ts"
 import { writePrivate } from "../../../src/util/private_files.ts"
@@ -309,6 +310,87 @@ test("Esc on an SOP thread cuts the turn of the agents reading its steer inboxes
   expect(fake.requests()).toHaveLength(1)
   // A thread may never get a person's message, so its notes aren't held.
   expect(fs.existsSync(path.join(h.office.paths.sessionDir(thread.id), "notes_held.json"))).toBe(false)
+})
+
+test.each(["over the cap", "before the worker heard Esc"])("an interrupted SOP stays stopped after a kill %s", async (when) => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Lost.", hold: true }, { content: "Should not run." })
+  const h = await office(fake)
+  const { id } = await start(h, "review", { change: "PR 12" })
+  await rested(h, id)
+  await h.harness.sendValue(id, "verdicts", { approve: true, note: "fine" }, { by: "ngocbh" })
+  await rested(h, id)
+  await h.harness.prompt(id, "Ship it.", { by: "ngocbh" })
+  await fake.waitForRequests(1)
+  const capped = when === "over the cap"
+  if (!capped) {
+    const worker = h.registry.get(id)!
+    let sent = false
+    const deliver = worker.deliver.bind(worker)
+    worker.deliver = async (delivery) => {
+      if (delivery.op !== "interrupt") return deliver(delivery)
+      sent = true
+      return true
+    }
+    void h.harness.interrupt(id, { by: "ngocbh" }).catch(() => {})
+    await waitFor(() => sent, { what: "the interrupt on its way" })
+  }
+  await h.reopen()
+  fake.release()
+  if (capped) h.store.updateSession(id, { cost: 6, cost_cap_usd: 5 })
+  await h.harness.restore()
+  if (capped) {
+    await h.harness.interrupt(id, { by: "ngocbh" })
+    await h.harness.setCostCap(id, 20, { by: "ngocbh" })
+  }
+  await until(h, id, "ended")
+  expect(fake.requests()).toHaveLength(1)
+  expect(interrupts(runLog(h, id))).toEqual([
+    { inbox: "messages", nodes: ["work"], by: { kind: "user", name: "ngocbh" } },
+  ])
+  expect(fs.existsSync(path.join(h.office.paths.sessionDir(id), "notes_held.json"))).toBe(false)
+})
+
+test("a stop the thread already logged before a kill doesn't stop its next agent too", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "Lost.", hold: true }, { content: "Again.", hold: true }, { content: "Done." })
+  const follow = CONSULT_SOP.replace("output: ${work.output}", `  heard:
+    kind: call
+    call: take
+    input:
+      from: \${input.messages}
+      take: all
+  follow:
+    kind: agent
+    steer_inbox: \${input.messages}
+    input:
+      said: \${heard.output.events}
+    output: !Optional(str)
+    prompt:
+      - \${said}
+output: \${follow.output}`)
+  const h = await makeHarness(fake, { files: { ...FILES, "people/minh/consult.yaml": follow } })
+  const { id } = await start(h, "consult", { task: "Pick a database." })
+  await fake.waitForRequests(1)
+  const folder = h.office.paths.sessionDir(id)
+  const worker = h.registry.get(id)!
+  const deliver = worker.deliver.bind(worker)
+  let pending: ReturnType<typeof readUntoldEsc> = null
+  worker.deliver = (delivery) => {
+    if (delivery.op === "interrupt") pending = readUntoldEsc(folder)
+    return deliver(delivery)
+  }
+  await h.harness.interrupt(id, { by: "ngocbh" })
+  await rested(h, id)
+  await h.harness.prompt(id, "Continue.", { by: "ngocbh" })
+  await fake.waitForRequests(2)
+  await h.reopen()
+  expect(pending).not.toBeNull()
+  writeNotesHeld(folder, false, pending)
+  await h.harness.restore()
+  await until(h, id, "ended")
+  expect(h.store.getSession(id)!.result).toBe("Done.")
+  expect(interrupts(runLog(h, id))).toHaveLength(1)
 })
 
 test("Esc on an SOP thread just after a message, its last run call over, cuts the turn that reads it", async () => {
