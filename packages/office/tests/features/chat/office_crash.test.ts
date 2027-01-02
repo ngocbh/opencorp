@@ -9,7 +9,7 @@ import { person } from "../../company/helpers.ts"
 import { CEO } from "../../server/helpers.ts"
 import { waitFor } from "../../helpers.ts"
 import {
-  errors, fakeLlm, type HarnessOffice, LAN, makeHarness, noWorkersLeft, running, status, texts,
+  errors, fakeLlm, type HarnessOffice, LAN, makeHarness, neverStarted, noWorkersLeft, runLog, running, status, texts,
 } from "./helpers.ts"
 
 setDefaultTimeout(90_000)
@@ -118,6 +118,44 @@ test("a chat's reply is tried once more after a crash, then rests and says so; a
   expect(readHeld(h.office.paths.sessionDir(id))).toEqual(nothingHeld())
 })
 
+test("the same unread message at rest gets one retry after a crash, then waits for its person", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  const id = await chatIn(h)
+  fake.script({ content: "first" }, LOST, LOST, LOST)
+  await h.harness.prompt(id, "begin", { by: CEO })
+  await fake.waitForRequests(1)
+  await rests(h, id)
+  await h.harness.prompt(id, "new task", { by: CEO })
+  await fake.waitForRequests(2)
+  await h.reopen()
+  // Cut the log where the message has arrived but its turn hasn't taken it.
+  const log = runLog(h, id)
+  const lines = fs.readFileSync(log, "utf8").split("\n")
+  const sent = lines.findLastIndex((line) => line.includes('"__start__.') && line.includes('"new task"'))
+  expect(sent).toBeGreaterThan(0)
+  const waiting = lines.slice(0, sent + 1).join("\n") + "\n"
+  for (const [crashed, requests] of [[true, 3], [false, 4]] as const) {
+    fs.writeFileSync(log, waiting)
+    await h.harness.restore({ crashed })
+    await fake.waitForRequests(requests)
+    await h.reopen()
+  }
+  fs.writeFileSync(log, waiting)
+  await h.harness.restore({ crashed: true })
+  expect(note(h, id)).toBe(CRASHED_NOTE)
+  await rests(h, id)
+  await restart(h)
+  await rests(h, id)
+  expect(fake.requests()).toHaveLength(4)
+  fake.script({ content: "done" })
+  await h.harness.prompt(id, "continue", { by: CEO })
+  await fake.waitForRequests(5)
+  await rests(h, id)
+  expect(read(fake, ["new task", "continue"])).toEqual([1, 1])
+  expect(note(h, id)).toBeNull()
+})
+
 test("a chat's reply that finished a call since the crash before counts from none, in the same step", async () => {
   const fake = await fakeLlm()
   const h = await office(fake)
@@ -177,6 +215,28 @@ test("Esc or End in a chat that rests after crashes starts no reply", async () =
   fake.script({ content: "Here." })
   await h.harness.prompt(esc, "oslo", { by: CEO })
   await waitFor(() => texts(h, esc).includes("Here."), { what: "the reply" })
+})
+
+test("three crashes before an admitted SOP starts fail the thread even as the run id changes", async () => {
+  const fake = await fakeLlm()
+  const h = await office(fake)
+  fake.script(LOST, LOST, LOST, LOST)
+  const { id } = await h.harness.startSop("two", { task: "Plan it." }, { by: CEO, handle: "minh", cwd: h.folder })
+  // Each retry gets a new run. An orderly restart in between doesn't count.
+  for (const [n, crashed] of [true, false, true, true].entries()) {
+    await fake.waitForRequests(n + 1)
+    await h.reopen()
+    const run = h.store.getSession(id)!.run_ids.at(-1)!
+    if (n === 2) {
+      // The log ends inside its run start.
+      const log = runLog(h, id)
+      fs.writeFileSync(log, fs.readFileSync(log, "utf8").split("\n")[0]! + "\n")
+    } else neverStarted(h.office, run)
+    await h.harness.restore({ crashed })
+  }
+  expect(status(h, id)).toBe("failed")
+  expect(h.store.getSession(id)!.result).toBe("Failed: the office went down three times while starting this thread.")
+  expect(runs(h, id)).toBe(4)
 })
 
 test("an SOP thread's step is tried twice more, then fails its thread, named; a step that ended starts the count over", async () => {
