@@ -493,10 +493,11 @@ function beforeEsc(log: string): number | undefined {
   }
 }
 
-/** Whether the chat logged the stop of a reply since this press. A stop on a fold's inbox alone doesn't
- *  show that the reply stopped. Without a record the office still owes the run its interrupt. */
-function stoppedReply(log: string, after: number, inbox: string, person: string | null): boolean {
-  if (person === null) return false
+/** Which steer inboxes logged this person's stop after the press. On a thread each inbox counts
+ *  separately. A chat needs the stop of the reply itself, not just a stop waiting for an agent. */
+function loggedStops(log: string, after: number, person: string | null, thread: boolean): Set<string> {
+  const stopped = new Set<string>()
+  if (person === null) return stopped
   try {
     for (const entry of iterRunRecordsBackwards(log, { maxLineBytes: LINE_CAP })) {
       if (entry.offset < after) break
@@ -506,10 +507,10 @@ function stoppedReply(log: string, after: number, inbox: string, person: string 
         nodes: readonly string[]
         by: { kind: string; name: string } | null
       }
-      if (stop.inbox === inbox && stop.nodes.length > 0 && stop.by?.kind === "user" && stop.by.name === person) return true
+      if (stop.by?.kind === "user" && stop.by.name === person && (thread || stop.nodes.length > 0)) stopped.add(stop.inbox)
     }
   } catch {}
-  return false
+  return stopped
 }
 
 /** The kinds of step that finish a call: a model's reply or a tool's result. */
@@ -1984,21 +1985,22 @@ export class SessionActor implements LiveCalls {
         // A thread at rest, or whose agents read no steer inbox, has nothing Esc stops: its shells and calls go on.
         const run = this.#run
         const atWork = run !== null && run.worker !== null && (run.outcome === null || this.#cut)
-        if (!atWork && !this.#agentWaits() && this.#storeWait === null && !due) return []
+        if (!atWork && !this.#agentWaits() && !this.#cutShort && !due) return []
         if ((await this.#escInboxes(session)).length === 0) return []
-      }
-      if (!this.#thread) {
+      } else {
         // Esc means stop working: the run's background notes wait for the person's next message or answer, held
         // before the interrupt goes, so none unread starts the next turn. A thread's may never get one, so its notes
         // go on.
         this.#escHolds = true
         this.#spoken.clear()
-        before = this.#untoldEsc
-        // With a previous Esc still on its way, its stop could be mistaken for this one.
-        const after = before === null ? beforeEsc(this.#logOf(this.#runId)) : undefined
-        this.#untoldEsc = esc = { run_id: this.#runId, by, seen, due, after }
-        this.#recordHold()
-        this.#escs = null
+      }
+      before = this.#untoldEsc
+      // With a previous Esc still on its way, its stop could be mistaken for this one.
+      const after = before === null ? beforeEsc(this.#logOf(this.#runId)) : undefined
+      this.#untoldEsc = esc = { run_id: this.#runId, by, seen, due, after }
+      this.#recordHold()
+      this.#escs = null
+      if (!this.#thread) {
         // Nor may the run that takes the place of one still to get what it carries answer that by itself. The same goes
         // for recorded messages on their way to a run, which an office stop may keep from it; over the cap none is, and
         // a raise sends them.
@@ -2069,6 +2071,9 @@ export class SessionActor implements LiveCalls {
    *  ended. No worker runs now. */
   #escWaits(session: SessionRecord): boolean {
     if (this.#untoldEsc === null || this.#untoldEsc.run_id !== this.#runId || this.#ending) return false
+    if (this.#thread && this.#rested) {
+      return this.#agentWaits() || (this.#waits ?? []).some((wait) => wait.settled)
+    }
     if (this.#waits === null || this.#midReply(session)) return true
     // Or a turn still to start: the office was killed before the run call that reads its message.
     return this.#untoldEsc.due && this.#messageWaits()
@@ -2087,7 +2092,8 @@ export class SessionActor implements LiveCalls {
     const esc = this.#untoldEsc
     if (esc === null || given.some((p) => p.delivery.op === "interrupt")) return
     if (!this.#escWaits(session)) return this.#escHeard(esc)
-    const escs = await this.#escsOf(session, esc.by, esc.seen)
+    const escs = await this.#escsOf(session, esc.by, esc.seen, esc.after)
+    if (escs.length === 0) return this.#escHeard(esc)
     given.unshift(...escs)
     void Promise.all(escs.map((p) => p.answer)).then(() => this.#escHeard(esc), () => {})
   }
@@ -2103,11 +2109,17 @@ export class SessionActor implements LiveCalls {
 
   /** Esc's interrupts of the turn at work, on each of `#escInboxes`, as `by` (the owner when null), fenced by `seen`
    *  (`#fence`). */
-  async #escsOf(session: SessionRecord, by: string | null, seen: string | null): Promise<Pending[]> {
-    const inboxes = await this.#escInboxes(session)
+  async #escsOf(session: SessionRecord, by: string | null, seen: string | null, after?: number): Promise<Pending[]> {
+    let inboxes = await this.#escInboxes(session)
     // Who pressed it, the owner when no one is named, as a message is theirs: the turn their own send started counts
     // as seen.
-    const presser = byPerson(by ?? (await this.#owner(session)))
+    const person = by ?? (await this.#owner(session))
+    if (this.#thread && after !== undefined) {
+      const stopped = loggedStops(this.#logOf(this.#runId!), after, person, true)
+      inboxes = inboxes.filter((inbox) => !stopped.has(inbox))
+      if (inboxes.length === 0) return []
+    }
+    const presser = byPerson(person)
     const fence = this.#fence(seen)
     const escs = inboxes.map(
       (inbox) => new Pending({ id: newId(), op: "interrupt", inbox, until: "turn", ...fence, ...presser }),
@@ -2209,6 +2221,8 @@ export class SessionActor implements LiveCalls {
    *  over the cost cap, or once the rules refuse the chat's flow, to none (`#startsNone`). */
   #replyDue(): boolean {
     if (this.#startsNone()) return false
+    // With no free slot the worker only delivered the message. The next advance reads it.
+    if (this.#thread && !this.#unadmitted && this.#queued() && this.#needsAdvance) return true
     const run = this.#run
     if (run !== null && run.outcome === null && run.turnPending) return true
     const settled = waitsOf(run?.outcome ?? {}).filter((wait) => wait.settled)
@@ -3052,7 +3066,7 @@ export class SessionActor implements LiveCalls {
       // which may never hear from one, has none.
       const folder = this.#ctx.paths.sessionDir(this.sessionId)
       this.#escHolds = !this.#thread && readNotesHeld(folder)
-      this.#untoldEsc = this.#thread ? null : readUntoldEsc(folder)
+      this.#untoldEsc = readUntoldEsc(folder)
       try {
         // So an end here clears it.
         ;({ raised: this.#raised, crashes: this.#crashes } = this.#held())
@@ -3303,7 +3317,7 @@ export class SessionActor implements LiveCalls {
     const pending = this.#untoldEsc
     if (pending?.run_id === runId && pending.after !== undefined && !ending && spec.chat) {
       const person = pending.by ?? (await this.#owner(session))
-      if (stoppedReply(this.#logOf(runId), pending.after, spec.chat.inbox, person)) {
+      if (loggedStops(this.#logOf(runId), pending.after, person, false).has(spec.chat.inbox)) {
         this.#escs = "logged"
         this.#escHeard(pending)
       }

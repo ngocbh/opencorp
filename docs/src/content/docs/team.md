@@ -394,7 +394,8 @@ Click a thread in the bar, or pick it, to open it in [the pane](/instruments/#th
 A running SOP thread's row in the picker offers ctrl+d, its Esc. Esc cuts the agent at work that reads the thread's
 messages as it works, or else the next one to start before the thread next takes a message, and the thread goes on; an
 agent cut whose output isn't `Optional` fails the thread. A thread whose agents read none, such as an ask thread, has
-nothing Esc stops. A thread's cards have no Esc stop and no "Chat about this".
+nothing Esc stops. If a reply waits for a slot or a higher cost cap, Esc still stops it. The stop
+survives an office restart. A thread's cards have no Esc stop and no "Chat about this".
 
 ### What an SOP remembers
 
