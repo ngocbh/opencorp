@@ -85,7 +85,7 @@ function descriptions(h: Harness, background: boolean): Record<ToolName, string>
       "start a new session to go on. Refused while a turn the owner started runs. Replies as start does.",
     history:
       `Read a ${title} session's record. By default, the conversation from \`from\` (an earlier reply's \`next\`; by ` +
-      "default where you last read), waiting up to `wait` seconds for a running turn to end. " +
+      "default where you last read), waiting up to `wait` seconds for a running turn to end or to need the owner. " +
       `${background ? HISTORY_WAIT.background(title) : HISTORY_WAIT.history} With \`trace\`, the whole record from \`from\` (by default its ` +
       `start): every message, ${h.traced}, as ${title} did them; \`next\` is then the trace's. With \`query\`, the ` +
       "trace's entries that hold that text, oldest first, from `from`. Replies as start does.",
@@ -100,9 +100,10 @@ const WORKS_ON = {
     "message for you ends the wait early, even one sent while you wrote the call.",
   background:
     "the call moves to the background and the harness keeps working, and you'll be told when its turn ends, with the " +
-    "end of its last message. So don't wait on it: DO NOT poll history or sleep; keep working on what doesn't need " +
-    "its result, and if you have nothing else to do, end your reply; you'll be resumed when the turn ends. Pass a " +
-    "longer `wait` only when your next step needs the turn's result and there is nothing else to do.",
+    "end of its last message. You're also told, at your next turn, if it needs the owner, whom you can't answer for. " +
+    "So don't wait on it: DO NOT poll history or sleep; keep working on what doesn't need its result, and if you " +
+    "have nothing else to do, end your reply; you'll be resumed when the turn ends. Pass a longer `wait` only when " +
+    "your next step needs the turn's result and there is nothing else to do.",
 }
 
 /** What history's description says of its wait, by whether a turn can run in the background. */

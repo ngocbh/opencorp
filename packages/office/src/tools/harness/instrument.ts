@@ -235,9 +235,9 @@ function notes(h: Harness) {
   return {
     closed: `this chat's ${t} instrument has closed`,
     running:
-      `${t} is still working: you'll be told when its turn ends. Do other work meanwhile, or end your reply if you ` +
-      "have nothing else to do.",
-    waiting: `${t} waits for the owner's answer: you'll be told when its turn ends.`,
+      `${t} is still working: you'll be told when its turn ends or needs the owner. Do other work meanwhile, or end ` +
+      "your reply if you have nothing else to do.",
+    waiting: `${t} waits for the owner's answer, which you can't give: you'll be told when its turn ends.`,
     early: "Your wait ended early: a message came for you, which you'll read next.",
     interrupted: `The owner interrupted you (Esc), so ${t}'s turn stopped: what ${t} did so far is above.`,
     runStopped: `This chat's run stopped, so the ${t} turn you started was interrupted; history reads what it did.`,

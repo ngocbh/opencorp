@@ -878,6 +878,11 @@ test("start, send and history wait 5 seconds by default, at most 120; in the for
   expect(b.start.description).toContain("DO NOT poll history or sleep")
   expect(b.start.description).toContain("if you have nothing else to do, end your reply; you'll be resumed when the turn ends")
   expect(b.history.description).toContain("You're told when a turn that moved to the background ends, so don't poll")
+  // A turn that stops on the owner's card is told too, and never as the driver's to answer.
+  expect(b.start.description).toContain("You're also told, at your next turn, if it needs the owner, whom you can't answer for.")
+  for (const each of [specs, b]) {
+    expect(each.history.description).toContain("for a running turn to end or to need the owner")
+  }
 })
 
 test("a call left with no wait replies after 5 seconds with the turn under way, and a longer wait is capped at 120", async () => {
@@ -1395,7 +1400,7 @@ test("a steer for the driver ends a foreground start's, send's or history's wait
   expect(reply).toMatchObject({ codex: "codex 1", status: "running" })
   expect(reply.note).toBe(
     "Your wait ended early: a message came for you, which you'll read next. Codex is still working: you'll be told " +
-      "when its turn ends. Do other work meanwhile, or end your reply if you have nothing else to do.",
+      "when its turn ends or needs the owner. Do other work meanwhile, or end your reply if you have nothing else to do.",
   )
   const steerRead = new AbortController()
   const reading = m.call("history", { codex: "codex 1", wait: 120 }, { steered: steerRead.signal })
