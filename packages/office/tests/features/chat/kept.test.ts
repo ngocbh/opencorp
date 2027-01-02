@@ -962,30 +962,43 @@ test("a message sent over the cost cap after an office start is answered once it
   expect(fs.readFileSync(runLog(h, sid), "utf8")).toContain('"interrupted"')
 })
 
-test("a question stays stopped though the office was killed before its run heard of the Esc", async () => {
-  const fake = await fakeLlm()
-  const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
-  const { actor: first, sid } = await startActor(h)
-  fake.script(ASK_QUESTION, { content: "Here." })
-  await first.prompt("rome")
-  const asked = await card(h, sid, "ask_question")
-  await waitFor(() => !first.hasWorker, { what: "the run to wait" })
-  // Its worker, parked by now, stands still.
-  const { pgid } = h.registry.get(sid)!
-  process.kill(-pgid, "SIGSTOP")
-  void first.interrupt().catch(() => {})
-  await waitFor(() => readNotesHeld(h.office.paths.sessionDir(sid)), { what: "the Esc" })
-  first.close()
-  process.kill(-pgid, "SIGKILL")
-  await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
-  expect(h.store.getQuestion(asked.id)!.status).toBe("open")
-  const actor = makeActor(h, sid)
-  await actor.restore()
-  await waitFor(() => h.store.getQuestion(asked.id)!.status !== "open", { what: "the question to close" })
-  await rests(h, actor, sid)
-  await Bun.sleep(300)
-  expect(fake.requests()).toHaveLength(1)
-})
+test.each(["no answer", "typed answer", "card answer"])(
+  "a question stays stopped though the office was killed before its run heard of the Esc [%s]",
+  async (attempt) => {
+    const fake = await fakeLlm()
+    const h = await makeHarness(fake, { llmConfig: { provider: "vllm", model: "gpt-4o" } })
+    const { actor: first, sid } = await startActor(h)
+    fake.script(ASK_QUESTION, { content: "Here." })
+    await first.prompt("rome")
+    const asked = await card(h, sid, "ask_question")
+    await waitFor(() => !first.hasWorker, { what: "the run to wait" })
+    // Its worker, parked by now, stands still.
+    const { pgid } = h.registry.get(sid)!
+    process.kill(-pgid, "SIGSTOP")
+    void first.interrupt().catch(() => {})
+    await waitFor(() => readNotesHeld(h.office.paths.sessionDir(sid)), { what: "the Esc" })
+    first.close()
+    process.kill(-pgid, "SIGKILL")
+    await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+    expect(h.store.getQuestion(asked.id)!.status).toBe("open")
+    const store = h.office.connections.store.path
+    if (attempt !== "no answer") fs.chmodSync(store, 0o644)
+    const actor = makeActor(h, sid)
+    await actor.restore()
+    if (attempt !== "no answer") {
+      const typed = attempt === "typed answer"
+      const answer = typed ? actor.prompt("later") : actor.answer(asked.id, "later", "text")
+      const code = await answer.then(String, (error) => error.code)
+      fs.chmodSync(store, 0o600)
+      expect(code).toBe(typed ? "cant_wake" : "not_open")
+      expect(h.store.getQuestion(asked.id)!.status).toBe("open")
+    }
+    await waitFor(() => h.store.getQuestion(asked.id)!.status !== "open", { what: "the question to close" })
+    await rests(h, actor, sid)
+    await Bun.sleep(300)
+    expect(fake.requests()).toHaveLength(1)
+  },
+)
 
 test.each([
   ["nothing was at work", false],
