@@ -24,7 +24,7 @@ afterAll(allGone)
 function observer(): ThreadEvents & { events: HarnessEvent[]; states: ThreadState[] } {
   const events: HarnessEvent[] = []
   const states: ThreadState[] = []
-  return { events, states, event: (e) => void events.push(e), state: (s) => void states.push(s) }
+  return { events, states, event: (e) => void events.push(e), state: (s) => void states.push(s), pending: () => {} }
 }
 
 /** minh's main chat in `h.workspace`, opened by ngocbh, at the company's head. */

@@ -15,7 +15,7 @@ import {
   PAGE_CHARS,
   type ThreadEvents,
 } from "../../../src/tools/codex/instrument.ts"
-import { type Clock, HarnessStopping } from "../../../src/tools/harness/instrument.ts"
+import { type Clock, HarnessStopping, type Pending } from "../../../src/tools/harness/instrument.ts"
 import type { SentImage } from "../../../src/tools/harness/user.ts"
 import { readCodexRecord } from "../../../src/tools/codex/record.ts"
 import { ToolAborted } from "../../../src/util/aborts.ts"
@@ -490,6 +490,68 @@ test("the owner's Ctrl-C on the listing interrupts Codex's turn", async () => {
   thread.owner("Stop and wait.")
   m.host.listed.get(thread.id)!.interrupt()
   await waitFor(() => thread.interrupts === 1, { what: "the interrupt" })
+})
+
+/** A question Codex asks the owner, and a command it wants their leave for, as a session tells its instrument. */
+const ASKED: Pending = { id: "q1", kind: "question", needs: "answer", by: OWNER, since: "2026-01-02T03:04:05.000Z", text: "Go on?" }
+const WANTED: Pending = { id: "q2", kind: "command", needs: "approval", by: OWNER, since: "2026-01-02T03:04:06.000Z", text: "$ rm -r build" }
+
+/** Starts a session whose turn stops on `blocks`, and the reply that says so. */
+async function blocked(m: ReturnType<typeof made>, blocks: readonly Pending[]) {
+  const reply = m.call("start", { message: "Clean up." })
+  const thread = await waitFor(() => m.host.threads[0], { what: "the thread" })
+  await waitFor(() => thread.busy, { what: "the turn" })
+  thread.events.pending(blocks)
+  thread.events.state("waiting")
+  return { reply: await reply, thread }
+}
+
+test("a reply says what the session waits on and who must answer, until nothing is pending", async () => {
+  const m = made()
+  const { reply, thread } = await blocked(m, [ASKED, WANTED])
+  expect(reply.status).toBe("waiting")
+  expect(reply.pending).toEqual([
+    { kind: "question", needs: "answer", by: "Ngoc (owner)", since: ASKED.since, text: "Go on?" },
+    { kind: "command", needs: "approval", by: "Ngoc (owner)", since: WANTED.since, text: "$ rm -r build" },
+  ])
+  thread.events.pending([WANTED])
+  expect((await m.call("history", { codex: "codex 1", wait: 0 })).pending).toEqual([
+    { kind: "command", needs: "approval", by: "Ngoc (owner)", since: WANTED.since, text: "$ rm -r build" },
+  ])
+  thread.events.pending([])
+  thread.answer("Cleaned.")
+  const after = await m.call("history", { codex: "codex 1" })
+  expect(after.status).toBe("idle")
+  expect("pending" in after).toBe(false)
+  expect("pending" in (await started(made())).reply).toBe(false)
+})
+
+test("a session that ends or fails waits on nothing, though it never said its cards were gone", async () => {
+  for (const state of ["ended", "failed"] as const) {
+    const m = made()
+    const { reply, thread } = await blocked(m, [WANTED])
+    expect(reply.pending).toHaveLength(1)
+    thread.events.state(state)
+    const after = await m.call("history", { codex: "codex 1", wait: 0 })
+    expect(after.status).toBe(state)
+    expect("pending" in after).toBe(false)
+    expect(m.host.listed.get(thread.id)!.info().waiting).toBeNull()
+  }
+})
+
+test("the listing waits on an approval only while one is pending, and says so as it changes", async () => {
+  const m = made()
+  const { thread } = await blocked(m, [ASKED])
+  const listing = m.host.listed.get(thread.id)!
+  expect(listing.info()).toMatchObject({ status: "waiting", waiting: null })
+  let changes = m.host.changes
+  thread.events.pending([ASKED, WANTED])
+  expect(listing.info().waiting).toBe("approval")
+  expect(m.host.changes).toBeGreaterThan(changes)
+  changes = m.host.changes
+  thread.events.pending([ASKED])
+  expect(listing.info().waiting).toBeNull()
+  expect(m.host.changes).toBeGreaterThan(changes)
 })
 
 test("close stops every session, cuts the waits and takes the listings out", async () => {

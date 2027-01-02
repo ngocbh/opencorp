@@ -113,6 +113,8 @@ export class Heard implements ThreadEvents {
     this.states.push(state)
   }
 
+  pending(): void {}
+
   /** The user and assistant messages heard, as their texts joined, in order. */
   said(): string[] {
     const messages = new Map<string, Message>()

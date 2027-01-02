@@ -1591,7 +1591,7 @@ test.skipIf(NO_CODEX)(
       sessionRow({ cwd: fs.realpathSync(h.workspace), repo_commit: head, opened_by: "ngocbh", connection: "office" }),
     )
     const said = speakers(loadRepo(await h.office.git.pin(head)), chat)
-    const heard = { event: () => {}, state: () => {} }
+    const heard = { event: () => {}, state: () => {}, pending: () => {} }
     const of = { observer: heard, label: said.label, owner: said.owner }
     const { id } = await h.sessions.startInstrument(chat, newId(), of)
     await h.sessions.prompt(id, "Fix the build.", { by: "minh" })
