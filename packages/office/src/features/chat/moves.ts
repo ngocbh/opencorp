@@ -114,11 +114,12 @@ const HeldSeed = z.object({
 export type HeldSeed = z.output<typeof HeldSeed>
 
 /** How many times in a row (`count`) the office went down with run `run_id` cut off at exactly `steps`, its nodes in
- *  flight, and `done` of its calls and nodes finished; with no step, at a fresh run still to read anything of what it
- *  carries from `run_id`. */
+ *  flight, and `done` of its calls and nodes finished. Before the first step, `run_id` names the first admission
+ *  of a thread or the run a fresh chat carries. At rest, `unread` names the first message waiting for a turn. */
 const Crashes = z.strictObject({
   run_id: z.string().min(1),
   steps: z.array(z.string()),
+  unread: z.int().nonnegative().optional(),
   done: z.int().nonnegative(),
   count: z.int().positive(),
 })

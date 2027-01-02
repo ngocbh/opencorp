@@ -3066,16 +3066,17 @@ export class SessionActor implements LiveCalls {
    *  itself: the office went down with it there `MAX_CRASHES` times in a row, the crash this office's start follows, if
    *  one did (`crashed`), included. A chat then says so, once, in its `model_note` too: nobody hears a notice of an
    *  office's start. */
-  #crashedOut(crashed: boolean, runId: string, steps: readonly string[], done = 0): boolean {
+  #crashedOut(crashed: boolean, runId: string, steps: readonly string[], done = 0, unread?: number): boolean {
     const max = this.#maxCrashes()
     const at = [...steps].sort()
     const last = this.#crashes
     // A call that finished since the crash before is progress, as a step that ended is.
-    const same = last?.run_id === runId && isDeepStrictEqual(last.steps, at) && done <= last.done
+    const same =
+      last?.run_id === runId && last.unread === unread && isDeepStrictEqual(last.steps, at) && done <= last.done
     const before = same ? last.count : 0
     const count = crashed && before < max ? before + 1 : before
     if (count > before) {
-      this.#crashes = { run_id: runId, steps: at, done, count }
+      this.#crashes = { run_id: runId, steps: at, done, count, unread }
       this.#cutOff = true
     }
     if (count < max) return false
@@ -3102,6 +3103,22 @@ export class SessionActor implements LiveCalls {
     this.#recordHeld(() => ({ crashes: null }))
   }
 
+  /** An admitted thread that lost its worker before the run started gets a new run id on every retry.
+   *  Count against its first admission. A thread still in the queue has made no attempt. */
+  #startCrashedOut(session: SessionRecord, crashed: boolean): boolean {
+    if (!this.#crashedOut(crashed, session.run_ids[0]!, [])) return false
+    const result = "Failed: the office went down three times while starting this thread."
+    this.#finish("failed", null, OFFICE_CRASHED, this.#run, { result })
+    return true
+  }
+
+  /** Leave the message and any finished steps for a fresh run when the person next speaks. */
+  #restAfterCrashes(runId: string): void {
+    this.#unresumable = { why: OFFICE_CRASHED, finished: null }
+    this.#ctx.store.endRun(runId, OFFICE_CRASHED)
+    this.#staleQuestions([runId])
+  }
+
   async #restore(crashed: boolean): Promise<void> {
     const session = this.#session()
     if (!LIVE.includes(session.status)) return
@@ -3120,6 +3137,7 @@ export class SessionActor implements LiveCalls {
     if (!fs.existsSync(this.#logOf(runId)) && this.#thread && !ending) {
       // Its start is queued again when its run never started, and the thread fails when its log is gone
       // (`#threadCheck`).
+      if (!this.#ranStarted(runId) && this.#startCrashedOut(session, crashed)) return
       await this.#threadAtRestore()
       return
     }
@@ -3182,8 +3200,10 @@ export class SessionActor implements LiveCalls {
     if (inspection === null || inspection.status === "unstarted") {
       if (ending) this.#finish("failed", null, COULDNT_RESUME)
       // Nothing of a run cut inside its start ran, so a thread's start is queued again; one that can't be read is lost.
-      else if (this.#thread) await this.#threadAtRestore({ why: inspection === null ? COULDNT_RESUME : COULDNT_START })
-      else this.#markLost(runId)
+      else if (this.#thread) {
+        if (inspection !== null && this.#startCrashedOut(session, crashed)) return
+        await this.#threadAtRestore({ why: inspection === null ? COULDNT_RESUME : COULDNT_START })
+      } else this.#markLost(runId)
       return
     }
     const status = inspection.status
@@ -3230,10 +3250,7 @@ export class SessionActor implements LiveCalls {
         this.#finish("failed", null, OFFICE_CRASHED, this.#run, { result })
         return
       }
-      // As a run yian ended: the next message starts a fresh run, which reads what its reply did.
-      this.#unresumable = { why: OFFICE_CRASHED, finished: null }
-      this.#ctx.store.endRun(runId, OFFICE_CRASHED)
-      this.#staleQuestions([runId])
+      this.#restAfterCrashes(runId)
       return
     }
     let spec: RunSpec
@@ -3257,13 +3274,22 @@ export class SessionActor implements LiveCalls {
       // A background call the office's stop let go: the advance re-attaches it, or takes its end.
       const loose = inspection.background.some((call) => call.state === "open" && !call.live)
       // A message no run has, as the office stopped with it on its way: it goes to this one now.
-      const waits = this.#escWaits(session) || (!this.#hushed && this.#next.length > 0)
+      const esc = this.#escWaits(session)
+      const waits = esc || (!this.#hushed && this.#next.length > 0)
       if (!ending && (capped || (!inspection.ready && !unread && !loose && !waits))) {
         // Over the cap the answer goes with the advance a raise starts.
         if (unread) this.#needsAdvance = true
         this.#arm(this.#waits ?? [])
         await this.#threadAtRest()
         return
+      }
+      // A send can wake a waiting run before any node starts. Count only retries of the same unread message.
+      if (!ending && inspection.ready && spec.chat && !this.#hushed && !esc) {
+        const first = inspection.unread.find(({ inbox }) => inbox === spec.chat?.inbox)
+        if (first && this.#crashedOut(crashed, runId, [], 0, first.seq)) {
+          this.#restAfterCrashes(runId)
+          return
+        }
       }
       // So connections that can't be read now pause it.
       this.#needsAdvance = true
