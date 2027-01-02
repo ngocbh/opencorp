@@ -403,6 +403,25 @@ test("a wake past the limit is only delivered and queued, and goes before a queu
   await until(h, (await two.started).id, "ended")
 })
 
+test("Esc on a woken SOP waiting for a slot stops its reply when the slot frees", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "One." }, { content: "Should not run." })
+  const h = await office(fake, 1)
+  const { id } = await start(h, "review", { change: "PR 12" })
+  await rested(h, id)
+  const one = await heldStart(h, "one")
+  await h.harness.sendValue(id, "verdicts", VERDICT, { by: CEO })
+  await rested(h, id, "queued")
+  await h.harness.prompt(id, "Ship it.", { by: CEO })
+  await rested(h, id, "queued")
+  await h.harness.interrupt(id, { by: CEO })
+  one.release()
+  await until(h, (await one.started).id, "ended")
+  await until(h, id, "ended")
+  expect(fake.requests()).toHaveLength(1)
+  expect(h.store.getSession(id)!.interrupted_by).toBe(CEO)
+})
+
 test("a parent waiting on a queued child holds no slot: the child runs once the parent rests, and the parent then finishes", async () => {
   const fake = await fakeLlm()
   fake.script({ content: "A plan.", hold: true }, { content: "Summed up." }, { content: "Done." })

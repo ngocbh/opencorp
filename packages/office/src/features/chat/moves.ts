@@ -238,12 +238,14 @@ export function readNotesHeld(folder: string): boolean {
 }
 
 /** An Esc that run `run_id` may not have heard of yet: who pressed it, the owner when null, the id of the newest
- *  message their view showed, if it said, and whether a message waited for its reply then (`due`), which it stops too. */
+ *  message their view showed, if it said, and whether a message waited for its reply then (`due`), which it stops too.
+ *  `after` is the end of the run log when the person pressed Esc, if known. */
 const UntoldEsc = z.object({
   run_id: z.string().min(1),
   by: z.string().nullable(),
   seen: z.string().nullable(),
   due: z.boolean().default(false),
+  after: z.int().nonnegative().optional(),
 })
 export type UntoldEsc = z.infer<typeof UntoldEsc>
 

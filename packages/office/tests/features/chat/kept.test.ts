@@ -761,6 +761,62 @@ test.each([
   }
 })
 
+test.each([
+  ["same run", false],
+  ["fresh run", true],
+])("an Esc the run logged before the office heard back stops only one turn [%s]", async (_, fresh) => {
+  const fake = await fakeLlm()
+  const { h, actor: first, sid, change } = await changing(fake)
+  fake.script({ content: "lost", hold: true }, { content: "lost too", hold: true }, { content: "More." })
+  await first.prompt("rome")
+  await fake.waitForRequests(1)
+  await first.queue("oslo")
+  const folder = h.office.paths.sessionDir(sid)
+  const { pgid } = h.registry.get(sid)!
+  process.kill(-pgid, "SIGSTOP")
+  void first.interrupt(fresh ? { by: CEO } : {}).catch(() => {})
+  await waitFor(() => readUntoldEsc(folder) !== null, { what: "the Esc" })
+  const pending = readUntoldEsc(folder)
+  process.kill(-pgid, "SIGCONT")
+  await fake.waitForRequests(2)
+  first.close()
+  process.kill(-pgid, "SIGKILL")
+  await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+  // The office went down before saving the acknowledgement. The run has already started on oslo.
+  writeNotesHeld(folder, true, pending)
+  if (fresh) change()
+  const actor = makeActor(h, sid)
+  await actor.restore()
+  await rests(h, actor, sid)
+  expect((await shown(h, sid)).at(-1)).toEqual([null, "More."])
+  expect(read(fake, ["rome", "oslo"])).toEqual([1, 1])
+  expect(readUntoldEsc(folder)).toBeNull()
+})
+
+test("a stop in an earlier turn doesn't acknowledge an Esc the worker never heard", async () => {
+  const fake = await fakeLlm()
+  const { h, actor: first, sid } = await changing(fake)
+  fake.script({ content: "lost", hold: true }, { content: "lost too", hold: true }, { content: "More." })
+  await first.prompt("rome")
+  await fake.waitForRequests(1)
+  await first.interrupt()
+  await rests(h, first, sid)
+  await first.prompt("oslo")
+  await fake.waitForRequests(2)
+  const { pgid } = h.registry.get(sid)!
+  process.kill(-pgid, "SIGSTOP")
+  void first.interrupt().catch(() => {})
+  await waitFor(() => readUntoldEsc(h.office.paths.sessionDir(sid)) !== null, { what: "the next Esc" })
+  process.kill(-pgid, "SIGKILL")
+  first.close()
+  await waitFor(() => h.registry.get(sid) === undefined, { what: "the worker to exit" })
+  const actor = makeActor(h, sid)
+  await actor.restore()
+  await rests(h, actor, sid)
+  expect((await shown(h, sid)).at(-1)).toEqual([null, "[interrupted]"])
+  expect(fake.requests()).toHaveLength(2)
+})
+
 /** A chat whose reply to `rome` is at work, with `oslo` queued behind it if `queued`, whose office is killed after an
  *  Esc: before its run heard of it, or with `heard` once the turn after the one that stopped is at work; with `said`,
  *  as the message `later` sent since is on its way too. `restart` starts the chat as the next office does. */

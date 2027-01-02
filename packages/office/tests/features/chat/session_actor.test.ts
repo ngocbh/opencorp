@@ -1526,7 +1526,7 @@ test.each([
   const sent = early ?? sends()
   const esc = actor.interrupt({ by: CEO })
   await actor.resettle()
-  expect(readUntoldEsc(folder)).toEqual({ run_id: actor.runId!, by: CEO, seen: null, due: true })
+  expect(readUntoldEsc(folder)).toEqual({ run_id: actor.runId!, by: CEO, seen: null, due: true, after: 0 })
   handlers.exited(worker, 0)
   await waitFor(() => workers.length === 2, { what: "the next run call" })
   const given = workers[1]!.given()
