@@ -60,10 +60,10 @@ function commit(office: TestOffice, files: Record<string, string>, message: stri
   git("commit", "-qm", message)
 }
 
-/** Clicks the first cell of `text` on `t`'s screen, as a terminal reports a click to the TUI (SGR mouse). */
+/** Clicks the name in the bar, below any card that names the same thread (SGR mouse). */
 function click(t: Terminal, text: string) {
   const rows = t.screen().split("\n")
-  const y = rows.findIndex((row) => row.includes(text))
+  const y = rows.findLastIndex((row) => row.includes(text))
   if (y < 0) throw new Error(`no ${text} on screen:\n${t.screen()}`)
   const at = `${rows[y]!.indexOf(text) + 1};${y + 1}`
   t.keys("-l", `\x1b[<0;${at}M\x1b[<0;${at}m`)
