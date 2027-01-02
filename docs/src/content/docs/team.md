@@ -58,6 +58,10 @@ leave and `opencorp end`.
 Your employee reads each message with who sent it, so they can tell a colleague's approval from yours. That holds in
 "Chat about this", in the answers to their questions, and for what is read to summarize a long chat's older messages.
 
+The template chat summarizes older turns once the history exceeds 32,000 characters. Tool arguments,
+results and reasoning count toward that limit. The summarizer sees short excerpts of tool calls and
+results. The last four turns stay in full, even if they alone exceed the limit.
+
 `/model` picks the model of your employee's next replies, from any of the office's connections; only the chat's people
 may switch it (in a side chat, the question's addressee). The switch takes over
 at the next reply, in the same chat run: a reply under way finishes on its model, a question your employee asked stays
@@ -167,10 +171,10 @@ the second hires. `office`, `opencorp` and `yian` can't be anyone's handle: Open
 them.
 
 Two people may share a name: your employees, the TUI and HQ tell people apart by handle, as in
-`Minh Nguyen (@minh)`. No two handles may read alike, whatever their case and by Unicode's
-lookalike letters, so `kirn` reads as `kim`; the preview names the person a handle reads as. A
-name can't hold an invisible or control character, a space at an end or doubled, other whitespace,
-or a mark that doesn't show. The joiners inside an emoji drawn as one picture, such as a
+`Minh Nguyen (@minh)`. No two handles may read alike. OpenCorp checks for differences in case, hyphens
+and Unicode lookalikes. For example, `li-ming` reads as `liming` and `kirn` reads as `kim`.
+The preview names the person a handle reads as. A name can't hold an invisible or control character,
+a space at an end or doubled, other whitespace, or a mark that doesn't show. The joiners inside an emoji drawn as one picture, such as a
 technologist or a rainbow flag, are fine. `opencorp init` and doctor check names and handles the
 same way.
 

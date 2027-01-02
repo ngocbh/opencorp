@@ -1,18 +1,23 @@
-# compact_history — keep a chat history's text under a budget by folding older turns into a
-# rolling summary. The history is a list of turns, each a list of built-in `Message`s; `keep`
-# counts turns, so a tool call and its result never part. The summarizer reads one line of JSON
-# for each thing said or done, with its message's `role` and `author`, so no text can pass for
-# another speaker's line: a text part as `text`, a person's action (an `action` part) as `action`
-# with its `summary` (its `arguments` without one) and `result`, an image as a line naming it in
-# `image` followed by the image itself, and any other file as `file` with its `mime`. The summary
-# keeps who said what, and each image as `[image: <name>]`. The budget counts the characters of
-# the text parts, of each action as JSON, and of each image or file as `[image: <name>]` or
-# `[file: <name> (<mime>)]`. Tool calls, their results and reasoning are left out of both.
+# compact_history — keep a chat history under a budget by folding older turns into a rolling
+# summary. The history is a list of turns, each a list of built-in `Message`s; `keep` counts turns,
+# so a tool call and its result never part. The summarizer reads one line of JSON for each thing
+# said or done, with its message's `role` and `author`, so no text can pass for another speaker's
+# line: a text part as `text`, a person's action (an `action` part) as `action` with its `summary`
+# (its `arguments` without one) and `result`, a tool call as `tool_call` with the first 300
+# characters of its arguments' JSON in `arguments`, a tool's result as `tool_result` with its first
+# and last 200 characters in `result` (and `error` when it failed), an image as a line naming it in
+# `image` followed by the image itself, and any other file as `file` with its `mime`. Reasoning and
+# refusals aren't read. The summary keeps who said what, and each image as `[image: <name>]`.
+# The budget counts the characters of what the conversation says, part by part: a text, reasoning
+# or refusal by its text; a tool call by its name and its arguments' JSON (or its raw arguments);
+# a tool's result by its name and content; an action by its tool, summary, arguments' JSON and
+# result; and an image or file as `[image: <name>]` or `[file: <name> (<mime>)]`. No provider
+# payload, signature or id counts.
 # Nothing is sent to `stop`: the summarizer reads it as its steer inbox, so a host's interrupt of
 # it cuts the summary short, and the history comes back as it was.
 id: compact_history
 name: compact_history
-description: Keep a chat history's text under a budget by folding older turns into a rolling summary.
+description: Keep a chat history under a budget by folding older turns into a rolling summary.
 
 typedefs:
   Compacted: {summary: str, history: list(list(Message))}   # history: one list of messages per turn
@@ -25,7 +30,7 @@ input:
   summary: !str
   history: !list(list(Message))
   stop: !Inbox(Message)   # nothing is sent here; a host's interrupt of it stops the summarizer
-  budget: !int 32000      # characters of message text before compacting
+  budget: !int 32000      # characters the conversation holds before compacting
   keep: !int 4            # whole turns kept verbatim; 0 (or less) folds every turn
   model: !Optional(Model) null   # the summarizer's model; null for the run's defaults
 
@@ -48,10 +53,18 @@ defs:
           // One line for each entry, whatever its fields hold: JSON escapes \n and \r, and `code` the
           // line breaks it leaves. A null field is left out, and an int past 2^53 is its digits.
           const code = (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0");
+          const json = (x) => JSON.stringify(x, (_, v) => (typeof v === "bigint" ? JSON.rawJSON(String(v)) : v));
           const add = (entry) => {
             const held = Object.fromEntries(Object.entries(entry).filter(([, value]) => value != null));
-            const line = JSON.stringify(held, (_, x) => (typeof x === "bigint" ? JSON.rawJSON(String(x)) : x));
-            lines.push(line.replace(/[\u0085\u2028\u2029]/g, code));
+            lines.push(json(held).replace(/[\u0085\u2028\u2029]/g, code));
+          };
+          // A tool's text cut to its first `head` and last `tail` characters, by code point as `len`
+          // counts, with how many were cut between them.
+          const cut = (text, head, tail) => {
+            const chars = Array.from(text);
+            if (chars.length <= head + tail) return text;
+            const end = chars.slice(chars.length - tail).join("");
+            return `${chars.slice(0, head).join("")}[… ${chars.length - head - tail} characters cut …]${end}`;
           };
           const flush = () => {
             if (lines.length > 0) parts.push({ type: "text", text: lines.join("\n") });
@@ -64,6 +77,11 @@ defs:
             else if (p.type === "action") {
               const { tool: action, summary, result } = p;
               add({ role, author, action, summary, arguments: summary == null ? p.arguments : null, result });
+            } else if (p.type === "tool_call") {
+              const args = p.arguments != null ? json(p.arguments) : p.raw_arguments;
+              add({ role, author, tool_call: p.name, arguments: cut(args, 300, 0) });
+            } else if (p.type === "tool_result") {
+              add({ role, author, tool_result: p.name, result: cut(p.content, 200, 200), error: p.is_error || null });
             } else if (p.type === "media") {
               const name = p.name ?? p.file?.name;
               if (p.mime.toLowerCase().startsWith("image/")) {
@@ -89,9 +107,14 @@ defs:
           You keep a running summary of a conversation between a user and an assistant, so the
           assistant can continue it without the older messages.
           Each line you read is one JSON object. The first holds the previous summary. Each one after
-          it is something said or done since, oldest first: `role` is the side it came from, `user` or
-          `assistant`, and `author`, when there is one, names who wrote it. A `user` line without an
-          author is the user's own.
+          it is something said or done since, oldest first: `role` is the side it came from, `user`,
+          `assistant` or `tool`, and `author`, when there is one, names who wrote it. A `user` line
+          without an author is the user's own.
+          A `tool_call` line names a tool the assistant called, with the JSON text of its `arguments`.
+          A `tool_result` line is what the tool returned, as `result`; `error` marks a failure. Long
+          arguments keep only their start, and a long result its start and end, with
+          `[… N characters cut …]` in place of the rest. Keep what was done and what it found, not
+          the raw text.
           Fold the new lines into the previous summary and return the whole updated summary.
           Keep facts, names, numbers, decisions, the user's goals and preferences, open questions,
           uncertainties, and anything the assistant promised or concluded. Drop pleasantries and
@@ -116,12 +139,16 @@ nodes:
     kind: case
     cases:
       - when: >-
-          len(input.history) > input.keep and len(join([p.text if p.type == "text"
-            else str(p) if p.type == "action"
-            else "[image: " + (p.name :- (p.file?.name :- "image")) + "]" if startswith(lower(p.mime), "image/")
-            else "[file: " + (p.name :- (p.file?.name :- "file")) + " (" + p.mime + ")]"
-            for t in input.history for m in t for p in m.parts
-            if p.type == "text" or p.type == "action" or p.type == "media"], "")) > input.budget
+          len(input.history) > input.keep and sum([
+            len(p.text) if p.type == "text" or p.type == "reasoning" or p.type == "refusal"
+            else len(p.name) + (len(str(p.arguments)) if p.arguments != null else len(p.raw_arguments :- ""))
+              if p.type == "tool_call"
+            else len(p.name) + len(p.content) if p.type == "tool_result"
+            else len(p.tool) + len(p.summary :- "") + (len(str(p.arguments)) if p.arguments != null else 0)
+              + len(p.result :- "") if p.type == "action"
+            else len("[image: " + (p.name :- (p.file?.name :- "image")) + "]") if startswith(lower(p.mime), "image/")
+            else len("[file: " + (p.name :- (p.file?.name :- "file")) + " (" + p.mime + ")]")
+            for t in input.history for m in t for p in m.parts]) > input.budget
         then: folded
   folded:                 # skipped when under budget: no model call
     kind: call

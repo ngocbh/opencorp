@@ -31,6 +31,32 @@ function transcript(fake: FakeLLM, index = 0): { type: string; text?: string; im
 /** `entries` as the summarizer reads them: one line of JSON each. */
 const lines = (...entries: Record<string, unknown>[]) => entries.map((entry) => JSON.stringify(entry)).join("\n")
 
+test("tool traffic alone can trigger a fold, and only short excerpts reach the summary", async () => {
+  const fake = await fakeLlm()
+  fake.script({ content: "SUMMARY" }, { content: "Done." })
+  const call = { type: "tool_call", id: "c1", name: "read", arguments: { file: "a".repeat(16_000) } }
+  const result = { type: "tool_result", call_id: "c1", name: "read", content: "start" + "b".repeat(16_000) + "end" }
+  const older = [message("Read it", "lan"), { role: "assistant", parts: [call] }, { role: "tool", parts: [result] }]
+  const recent = [1, 2, 3, 4].map((n) => [message("next " + n, "lan"), said("ok")])
+  const job = await waitingChat(fake, "chat", { history: [older, ...recent] })
+  expect(waitingAt(await advance(job, fake, [send("s1", "continue", "lan")]))).toEqual(["chat#1/heard"])
+  const args = JSON.stringify(call.arguments)
+  const excerpt = result.content.slice(0, 200) + `[… ${result.content.length - 400} characters cut …]` + result.content.slice(-200)
+  expect(transcript(fake)).toEqual([{
+    type: "text",
+    text: lines(
+      { previous_summary: "" },
+      { role: "user", author: "lan", text: "Read it" },
+      { role: "assistant", tool_call: "read", arguments: args.slice(0, 300) + `[… ${args.length - 300} characters cut …]` },
+      { role: "tool", tool_result: "read", result: excerpt },
+    ),
+  }])
+  const reply = JSON.stringify(fake.requests()[1]!.messages)
+  expect(reply).toContain("SUMMARY")
+  expect(reply).toContain("next 1")
+  expect(reply).not.toContain("Read it")
+})
+
 test.each([["chat"], ["side_chat"], ["profile_manager"]])(
   "the summarizer reads who said or did each thing: the chat's person, a colleague, an SOP thread, a shell and the employee [%s]",
   async (name) => {
