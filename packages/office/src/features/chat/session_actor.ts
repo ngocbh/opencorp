@@ -9,6 +9,7 @@ import {
   backgroundCalls,
   inspectRun,
   iterRunRecords,
+  iterRunRecordsBackwards,
   type LiveViewCall,
   pendingCalls,
   type RunInspection,
@@ -482,6 +483,34 @@ const LOST_REPLY = "The reply failed (its run log is gone or can't be read). Sen
  *  takes until nothing of it is resumed by itself. One more for an SOP or ask thread, which then fails. A crash that
  *  cut a chat's reply off counts for no thread (`ChatHarness.restore`): the chat rests first, the thread goes on. */
 const MAX_CRASHES = { chat: 2, thread: 3 } as const
+
+/** The log length before the office sends Esc. A missing or unreadable log mustn't prevent a stop. */
+function beforeEsc(log: string): number | undefined {
+  try {
+    return fs.statSync(log, { throwIfNoEntry: false })?.size
+  } catch {
+    return undefined
+  }
+}
+
+/** Whether the chat logged the stop of a reply since this press. A stop on a fold's inbox alone doesn't
+ *  show that the reply stopped. Without a record the office still owes the run its interrupt. */
+function stoppedReply(log: string, after: number, inbox: string, person: string | null): boolean {
+  if (person === null) return false
+  try {
+    for (const entry of iterRunRecordsBackwards(log, { maxLineBytes: LINE_CAP })) {
+      if (entry.offset < after) break
+      if (entry.kind !== "interrupted") continue
+      const stop = entry.envelope.record as {
+        inbox: string
+        nodes: readonly string[]
+        by: { kind: string; name: string } | null
+      }
+      if (stop.inbox === inbox && stop.nodes.length > 0 && stop.by?.kind === "user" && stop.by.name === person) return true
+    }
+  } catch {}
+  return false
+}
 
 /** The kinds of step that finish a call: a model's reply or a tool's result. */
 const FINISHED_STEPS: ReadonlySet<unknown> = new Set(["model_call", "tool_result"])
@@ -1007,8 +1036,8 @@ export class SessionActor implements LiveCalls {
   #escHolds = false
   /** The people's messages sent since Esc that aren't accepted or refused yet (`#say`). */
   readonly #spoken = new Set<Pending>()
-  /** The last Esc's interrupts (`#escTold`); null when it sent none, or came before this office started. */
-  #escs: readonly Pending[] | null = null
+  /** The last Esc's interrupts (`#escTold`); `"logged"` when recovered from the run, null when unknown. */
+  #escs: readonly Pending[] | "logged" | null = null
   /** The last Esc while the run may not have heard of it: the next run call takes it along (`#takeEsc`). */
   #untoldEsc: UntoldEsc | null = null
   /** The message that shows each background call's end, by the call's handle (`#showNote`). */
@@ -1965,7 +1994,9 @@ export class SessionActor implements LiveCalls {
         this.#escHolds = true
         this.#spoken.clear()
         before = this.#untoldEsc
-        this.#untoldEsc = esc = { run_id: this.#runId, by, seen, due }
+        // With a previous Esc still on its way, its stop could be mistaken for this one.
+        const after = before === null ? beforeEsc(this.#logOf(this.#runId)) : undefined
+        this.#untoldEsc = esc = { run_id: this.#runId, by, seen, due, after }
         this.#recordHold()
         this.#escs = null
         // Nor may the run that takes the place of one still to get what it carries answer that by itself. The same goes
@@ -2199,6 +2230,7 @@ export class SessionActor implements LiveCalls {
   /** Whether the run's log is sure to tell a turn the last Esc stopped from one that began after it: its run took each
    *  interrupt, none finding that a turn had begun meanwhile (`turn_over`), which it left alone and unlogged. */
   #escTold(): boolean {
+    if (this.#escs === "logged") return true
     return this.#escs?.every(({ reply }) => reply !== null && "seq" in reply && reply.turn_over !== true) ?? false
   }
 
@@ -3266,6 +3298,15 @@ export class SessionActor implements LiveCalls {
         this.#arm(this.#waits ?? [])
       }
       return
+    }
+    // The run can stop one turn and begin the queued one before the office hears back. Don't stop both.
+    const pending = this.#untoldEsc
+    if (pending?.run_id === runId && pending.after !== undefined && !ending && spec.chat) {
+      const person = pending.by ?? (await this.#owner(session))
+      if (stoppedReply(this.#logOf(runId), pending.after, spec.chat.inbox, person)) {
+        this.#escs = "logged"
+        this.#escHeard(pending)
+      }
     }
     const capped = this.#capped()
     if (status === "waiting") {
