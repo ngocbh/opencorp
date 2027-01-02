@@ -90,7 +90,8 @@ export type ThreadState = "starting" | "idle" | "busy" | "waiting" | "ended" | "
 export type Pending = {
   /** The card's question id. */
   id: string
-  kind: Card["kind"]
+  /** The card's kind; `host` for a host the session's commands wait to reach, whose card is its chat's. */
+  kind: Card["kind"] | "host"
   /** An approval, which only `by` may grant, or an answer to a question. */
   needs: "approval" | "answer"
   /** The handle of who must answer. */
@@ -222,7 +223,7 @@ function notes(h: Harness) {
     running:
       `${t} is still working: you'll be told when its turn ends. Do other work meanwhile, or end your reply if you ` +
       "have nothing else to do.",
-    waiting: `${t} asked the owner a question and waits for their answer: you'll be told when its turn ends.`,
+    waiting: `${t} waits for the owner's answer: you'll be told when its turn ends.`,
     early: "Your wait ended early: a message came for you, which you'll read next.",
     interrupted: `The owner interrupted you (Esc), so ${t}'s turn stopped: what ${t} did so far is above.`,
     runStopped: `This chat's run stopped, so the ${t} turn you started was interrupted; history reads what it did.`,

@@ -6,10 +6,11 @@ import fs from "node:fs"
 import path from "node:path"
 import { afterAll, expect, onTestFinished, setDefaultTimeout, spyOn, test } from "bun:test"
 import type { Part } from "@opencorp/protocol"
-import { ClaudeSessions } from "../../../src/features/claude/sessions.ts"
+import { ClaudeSessions, type ClaudeSessionsOptions } from "../../../src/features/claude/sessions.ts"
 import type { Image } from "../../../src/runtime/sessions/attachments.ts"
 import type { SessionHarness } from "../../../src/runtime/sessions/harness.ts"
 import type { FakeClaudeScript } from "../../../src/testing/fake_claude.ts"
+import type { Pending } from "../../../src/tools/harness/instrument.ts"
 import { HarnessError } from "../../../src/runtime/sessions/state.ts"
 import { PLAYWRIGHT_VERSION, browserInstall } from "../../../src/runtime/sandbox/browser.ts"
 import type { HostAnswer, HostWait, Lease, Route } from "../../../src/runtime/sandbox/proxy.ts"
@@ -539,15 +540,20 @@ test("only with network.ask on does Claude Code start so that it asks about a ho
 })
 
 /** A session whose office asks about hosts and whose one turn is `steps`, sent "Go."; `asks` are the hosts asked about,
- *  in order, each left for the test to answer. */
-async function asking(steps: NonNullable<FakeClaudeScript["turns"]>[number]) {
-  const h = makeClaude({ files: networked({ ask: true }), script: { turns: [steps] } })
+ *  in order, each left for the test to answer; one given up answers `unanswered` by itself, unless `answerOnAbort` is
+ *  off. */
+async function asking(
+  steps: NonNullable<FakeClaudeScript["turns"]>[number],
+  options: ClaudeSessionsOptions = {},
+  { answerOnAbort = true }: { answerOnAbort?: boolean } = {},
+) {
+  const h = makeClaude({ files: networked({ ask: true }), script: { turns: [steps] }, ...options })
   const asks: { chat: string; host: string; wait: HostWait; answer(a: HostAnswer): void }[] = []
   h.office.harness = {
     askHost: (chat: string, host: string, wait: HostWait) =>
       new Promise<HostAnswer>((answer) => {
         asks.push({ chat, host, wait, answer })
-        wait.signal.addEventListener("abort", () => answer("unanswered"))
+        if (answerOnAbort) wait.signal.addEventListener("abort", () => answer("unanswered"))
       }),
   } as unknown as SessionHarness
   const s = await started(h)
@@ -583,6 +589,159 @@ test.each([
   const { h, id, ask } = await asking([{ reach: "a.example.com" }, { sleep: 30 }])
   await stop(h, id)
   await waitFor(() => ask.wait.signal.aborted, { what: "the ask given up" })
+})
+
+/** A host card as `HostCards` tells an ask of the one it waits on. */
+const CARD = { id: "01JA1H00000000000000000Q01", addressee: "ngocbh", since: "2026-01-02T03:04:05.000Z" }
+/** `CARD` on a.example.com as an instrument hears it. */
+const HOST_ITEM: Pending = { id: CARD.id, kind: "host", needs: "approval", by: "ngocbh", since: CARD.since, text: "a.example.com" }
+
+/** `asking(steps)` whose first ask waits on `CARD`, once the instrument heard its session wait. */
+async function waitingOnCard(...of: Parameters<typeof asking>) {
+  const a = await asking(...of)
+  a.ask.wait.onCard!(CARD)
+  await waitFor(() => a.heard.states.at(-1) === "waiting", { what: "the session to wait" })
+  return a
+}
+
+/** What the store says session `id` waits on. */
+const stored = (h: Claude, id: string) => {
+  const { status, waiting_on } = h.store.getSession(id)!
+  return { status, waiting_on }
+}
+
+test("the instrument hears the host Claude Code waits on before it hears the session wait, on who must answer, and nothing once it is allowed", async () => {
+  const { h, id, heard, ask } = await waitingOnCard([{ reach: "a.example.com" }])
+  expect(heard.waits.at(-1)).toEqual([HOST_ITEM])
+  expect(heard.waitingOn).toEqual([1])
+  expect(stored(h, id)).toEqual({ status: "waiting", waiting_on: ["ngocbh"] })
+  ask.answer("allowed")
+  await waitFor(() => status(h, id) === "idle", { what: "the turn's end" })
+  expect(heard.waits.at(-1)).toEqual([])
+  expect(heard.states.slice(heard.states.indexOf("waiting"))).toEqual(["waiting", "busy", "idle"])
+  expect(stored(h, id)).toEqual({ status: "idle", waiting_on: [] })
+})
+
+test.each(["refused", "unanswered", "closed"] as const)(
+  "a host that comes back %s is no longer waited on, and the turn goes on",
+  async (answer) => {
+    const { h, id, heard, ask } = await waitingOnCard([{ reach: "a.example.com" }, { sleep: 30 }])
+    ask.answer(answer)
+    await waitFor(() => heard.states.at(-1) === "busy", { what: "the turn to go on" })
+    expect(heard.waits.at(-1)).toEqual([])
+    expect(stored(h, id)).toEqual({ status: "busy", waiting_on: [] })
+  },
+)
+
+test("a host whose command gave up is no longer waited on, though nobody answered its card", async () => {
+  const { h, id, heard, ask } = await waitingOnCard([{ reach: "a.example.com", gives_up: 0.3 }, { sleep: 30 }])
+  expect(heard.waits.at(-1)).toEqual([HOST_ITEM])
+  await waitFor(() => ask.wait.signal.aborted, { what: "the ask given up" })
+  await waitFor(() => heard.states.at(-1) === "busy", { what: "the turn to go on" })
+  expect(heard.waits.at(-1)).toEqual([])
+  expect(stored(h, id)).toEqual({ status: "busy", waiting_on: [] })
+})
+
+test.each([
+  ["Esc", (h: Claude, id: string) => h.sessions.interrupt(id), "idle"],
+  ["the session's end", (h: Claude, id: string) => h.sessions.end(id), "ended"],
+  ["the office's stop", (h: Claude) => h.sessions.closeAll(), "ended"],
+  ["a crash", (h: Claude, id: string) => void process.kill(h.sessions.get(id)!.proc!.pid, "SIGKILL"), "idle"],
+] as [string, (h: Claude, id: string) => unknown, "idle" | "ended"][])(
+  "a host waited on at %s is waited on no more, by the instrument or the store",
+  async (_, stop, after) => {
+    const { h, id, heard } = await waitingOnCard([{ reach: "a.example.com" }, { sleep: 30 }])
+    await stop(h, id)
+    await waitFor(() => status(h, id) === after, { what: `the session to be ${after}` })
+    expect(heard.waits.at(-1)).toEqual([])
+    expect(stored(h, id)).toEqual({ status: after, waiting_on: [] })
+  },
+)
+
+test("two asks that wait on one card are one item, and each card of two is its own", async () => {
+  // Asks that outlive their commands, so two are open at once.
+  const { h, id, heard, asks } = await waitingOnCard(
+    [{ reach: "a.example.com", gives_up: 0.2 }, { reach: "b.example.com", gives_up: 0.2 }, { reach: "c.example.com" }],
+    {},
+    { answerOnAbort: false },
+  )
+  const second = await waitFor(() => asks[1], { what: "the second ask" })
+  second.wait.onCard!(CARD)
+  const third = await waitFor(() => asks[2], { what: "the third ask" })
+  expect(heard.waits.at(-1)).toEqual([HOST_ITEM])
+  const other = { id: "01JA1H00000000000000000Q02", addressee: "lan", since: "2026-01-02T03:04:06.000Z" }
+  third.wait.onCard!(other)
+  expect(heard.waits.at(-1)).toEqual([
+    HOST_ITEM,
+    { id: other.id, kind: "host", needs: "approval", by: "lan", since: other.since, text: "c.example.com" },
+  ])
+  expect(stored(h, id)).toEqual({ status: "waiting", waiting_on: ["ngocbh", "lan"] })
+  asks[0]!.answer("unanswered")
+  await Bun.sleep(30)
+  expect(heard.waits.at(-1)).toHaveLength(2)
+  second.answer("unanswered")
+  third.answer("allowed")
+  await waitFor(() => status(h, id) === "idle", { what: "the turn's end" })
+  expect(heard.waits.at(-1)).toEqual([])
+})
+
+test("a host answered with no card to wait on never has the session wait", async () => {
+  const { h, id, heard, ask } = await asking([{ reach: "a.example.com" }])
+  ask.answer("refused")
+  await waitFor(() => status(h, id) === "idle", { what: "the turn's end" })
+  expect(heard.states).not.toContain("waiting")
+  expect(heard.waits.flat()).toEqual([])
+})
+
+test("an observer that throws on what the session waits on never reaches the session", async () => {
+  const { h, id, heard, ask } = await asking([{ reach: "a.example.com" }])
+  heard.pending = () => {
+    throw new Error("no")
+  }
+  ask.wait.onCard!(CARD)
+  await waitFor(() => heard.states.at(-1) === "waiting", { what: "the session to wait" })
+  ask.answer("allowed")
+  await waitFor(() => status(h, id) === "idle", { what: "the turn's end" })
+  expect(h.lines.join()).toContain("didn't take what it waits on")
+})
+
+test("a session that waits on a host keeps its Claude Code past the idle stop", async () => {
+  const { h, id, ask } = await waitingOnCard([{ reach: "a.example.com" }], { idleMs: 50 })
+  const pid = h.sessions.get(id)!.proc!.pid
+  await Bun.sleep(250)
+  expect(h.sessions.get(id)!.proc?.pid).toBe(pid)
+  ask.answer("allowed")
+  await waitFor(() => status(h, id) === "idle", { what: "the turn's end" })
+  await waitFor(() => h.sessions.get(id)!.proc === null, { what: "the idle stop" })
+})
+
+test.each([
+  ["refused", "a.example.com was refused"],
+  ["unanswered", "nobody answered for a.example.com within 90 seconds, and its card stays open"],
+] as const)("a host that comes back %s leaves a line in the transcript saying why its command failed", async (answer, why) => {
+  const { h, id, heard, ask } = await waitingOnCard([{ reach: "a.example.com" }])
+  ask.answer(answer)
+  await waitFor(() => status(h, id) === "idle", { what: "the turn's end" })
+  expect(heard.said().join("\n")).toContain(`Claude Code refused SandboxNetworkAccess: ${why}`)
+})
+
+test("a host allowed, or given up with its command, leaves no such line, and starts no turn", async () => {
+  const allowed = await waitingOnCard([{ reach: "a.example.com" }])
+  allowed.ask.answer("allowed")
+  await waitFor(() => status(allowed.h, allowed.id) === "idle", { what: "the turn's end" })
+  expect(allowed.heard.said().join("\n")).not.toContain("Claude Code refused")
+  const gone = await waitingOnCard([{ reach: "a.example.com" }, { sleep: 30 }])
+  await gone.h.sessions.interrupt(gone.id)
+  await waitFor(() => status(gone.h, gone.id) === "idle", { what: "the interrupted turn's end" })
+  await Bun.sleep(50)
+  expect(gone.heard.said().join("\n")).not.toContain("Claude Code refused")
+  expect(status(gone.h, gone.id)).toBe("idle")
+})
+
+test("the wait a host gets is the office's to shorten", async () => {
+  const { ask } = await asking([{ reach: "a.example.com" }], { hostWaitMs: 250 })
+  expect(ask.wait.waitMs).toBe(250)
+  ask.answer("allowed")
 })
 
 test("with no chat harness to ask, a host is refused", async () => {
