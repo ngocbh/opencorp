@@ -368,6 +368,10 @@ reads each image's id in a label beside it, such as `[image 4f2a9c01be7d: shot.p
   employee, shows in the chat and waits after Esc as a command's note does. A restart lets the call go and the run
   takes it up again; a turn the office's stop cut off says so, and a message never goes twice. An SOP thread that
   drives a harness waits for its turns in the foreground.
+- **A turn that needs you.** When a background turn stops on a card, the chat shows a note, once for each card, such as
+  `claude 1 needs approval from Olivia (owner): host example.org`. Your employee reads it at their next turn: it
+  doesn't wake them, and they can't answer for you. If they are waiting on the session, the wait ends instead, and its
+  reply names the card.
 - **Two speakers.** The session shows who sent each message, its border in the sender's colour, and the pane's header
   says `you are driving` while a turn you started runs. As in the chat, the line under the prompt names who answers:
   the session, its harness and its model, then `as @you`, since you write there as yourself
