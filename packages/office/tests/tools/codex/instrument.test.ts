@@ -526,6 +526,31 @@ test("a reply says what the session waits on and who must answer, until nothing 
   expect("pending" in (await started(made())).reply).toBe(false)
 })
 
+test("a history wait ends at once as Codex starts to wait on the owner, once per block, and its reply names it", async () => {
+  const m = made()
+  const { reply, thread } = await blocked(m, [ASKED])
+  // The start's reply told the driver of the question, so no wait ends on it again.
+  expect(reply.pending).toHaveLength(1)
+  let ended = false
+  const reading = m.call("history", { codex: "codex 1", wait: 30 }).finally(() => (ended = true))
+  await Bun.sleep(20)
+  thread.events.pending([ASKED])
+  thread.events.state("waiting")
+  await Bun.sleep(20)
+  expect(ended).toBe(false)
+  thread.events.pending([ASKED, WANTED])
+  thread.events.state("waiting")
+  const read = await reading
+  expect(read).toMatchObject({ status: "waiting", output: [] })
+  expect(read.pending.map((p: { text: string }) => p.text)).toEqual(["Go on?", "$ rm -r build"])
+  // The next wait is for what comes after: here, the turn's end.
+  const next = m.call("history", { codex: "codex 1", wait: 30 })
+  await Bun.sleep(20)
+  thread.events.pending([])
+  thread.answer("Cleaned.")
+  expect(said(await next)).toEqual([["@minh", "Clean up."], ["codex", "Cleaned."]])
+})
+
 test("a session that ends or fails waits on nothing, though it never said its cards were gone", async () => {
   for (const state of ["ended", "failed"] as const) {
     const m = made()

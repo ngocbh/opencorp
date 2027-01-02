@@ -18,7 +18,8 @@
  *  `ctx.steered`: a message it hasn't read, one sent while its model wrote the call included), with the harness still
  *  working; a call that starts with one waiting still sends its message first. A long one comes in pages. While the
  *  session waits on a card, a reply names each (`pending`): its kind, whether it needs an approval or an answer, who
- *  must give it and since when, and its question.
+ *  must give it and since when, and its question. A `history` wait ends at a card the driver hasn't been told of, once
+ *  for each (`Entry.told`).
  *
  *  **Background calls.** Where the host lets them (`background`), a `start` or `send` may move to the background (yian's
  *  background calls): in background mode it waits for its turn's end, however long, with no wait of its own, and ends
@@ -274,8 +275,9 @@ interface Entry {
   /** Who started the running turn, and the driver's message it works on (null when the owner started it). */
   turnBy: string | null
   command: string | null
-  /** What the session waits on its human for. */
+  /** What the session waits on its human for, and the ids of those the driver has been told of. */
   pending: readonly Pending[]
+  readonly told: Set<string>
   /** Where the driver last read the conversation. */
   read: number
   /** Woken on every change. */
@@ -494,7 +496,7 @@ export class HarnessInstrument {
     const meta = record.meta
     const entry: Entry = {
       id: meta.id, name: meta.name, record, created: meta.started, thread: null, state: "idle", error: null, open: [],
-      settled: new Set(), sent: [], turnBy: null, command: null, pending: [], read: 0, waiters: new Set(),
+      settled: new Set(), sent: [], turnBy: null, command: null, pending: [], told: new Set(), read: 0, waiters: new Set(),
       calls: Promise.resolve(), restored: false, joined: [], turnStarted: 0, turnFrom: 0,
     }
     // A position past the log's end, kept before a write of it failed, would hide what comes next.
@@ -675,7 +677,7 @@ export class HarnessInstrument {
     }
     const entry: Entry = {
       id, name, record, created: now(), thread: null, state: "starting", error: null, open: [], settled: new Set(),
-      sent: [], turnBy: null, command: null, pending: [], read: 0, waiters: new Set(), calls: Promise.resolve(),
+      sent: [], turnBy: null, command: null, pending: [], told: new Set(), read: 0, waiters: new Set(), calls: Promise.resolve(),
       restored: false, joined: [], turnStarted: 0, turnFrom: 0,
     }
     this.entries.push(entry)
@@ -930,8 +932,8 @@ export class HarnessInstrument {
     return this.reply(entry)
   }
 
-  /** Reads the record: the conversation (waiting for a running turn), the trace, or the trace's entries holding a
-   *  text, each a page from `from`. */
+  /** Reads the record: the conversation (waiting for more of it, the turn's end or a card the driver hasn't been told
+   *  of), the trace, or the trace's entries holding a text, each a page from `from`. */
   private async history(entry: Entry, parsed: Parsed & { tool: "history" }, signals: Signals): Promise<string> {
     const { trace, conversation } = entry.record
     if (parsed.query !== undefined) {
@@ -941,7 +943,7 @@ export class HarnessInstrument {
     }
     if (parsed.trace) return this.reply(entry, { page: pageOf(trace.entries, parsed.from ?? 0, trace.end, trace.start) })
     const from = Math.min(parsed.from ?? entry.read, conversation.end)
-    const fresh = () => conversation.end > from || !running(entry)
+    const fresh = () => conversation.end > from || !running(entry) || untold(entry).length > 0
     const ended = await this.waitFor(entry, fresh, parsed.waitMs, signals)
     if (ended === "interrupted") return this.reply(entry, { from, note: this.notes.interrupted })
     if (ended !== "cut") return this.reply(entry, { from, early: ended === "steered" })
@@ -952,7 +954,7 @@ export class HarnessInstrument {
 
   /** The reply for `entry`: the conversation from `from` (where the driver last read, which moves past what it now
    *  reads, and is kept in the record), or the given page of the trace; a note on what to do next, unless one is
-   *  given, after saying a steer ended the wait when `early`. */
+   *  given, after saying a steer ended the wait when `early`. The driver is then told of all the session waits on. */
   private reply(
     entry: Entry,
     o: { from?: number; note?: string; refused?: string; page?: Page; early?: boolean } = {},
@@ -969,6 +971,7 @@ export class HarnessInstrument {
     const runsOn = running(entry) && o.refused === undefined
     const said = o.note ?? (o.refused === undefined ? this.defaultNote(entry, status) : undefined)
     const note = o.early && runsOn ? [this.notes.early, said].filter(Boolean).join(" ") : said
+    for (const { id } of entry.pending) entry.told.add(id)
     const pending = entry.pending.map(({ kind, needs, by, since, text }) => ({
       kind, needs, by: this.host.label(by), since, text,
     }))
@@ -1022,13 +1025,16 @@ export class HarnessInstrument {
     this.wake(entry)
   }
 
-  /** What the session waits on changed; the listing says so when it starts or stops waiting on an approval. A session
-   *  that finished waits on nothing. */
+  /** What the session waits on changed, which may end a wait; the listing says so when it starts or stops waiting on an
+   *  approval. A session that finished waits on nothing. */
   private pending(entry: Entry, blocks: readonly Pending[]): void {
     if (finished(entry)) return
     const before = waitingOn(entry)
     entry.pending = [...blocks]
+    const ids = new Set(blocks.map(({ id }) => id))
+    for (const id of entry.told) if (!ids.has(id)) entry.told.delete(id)
     if (waitingOn(entry) !== before) this.host.changed(entry.id)
+    this.wake(entry)
   }
 
   /** The session's state changed: when no turn runs, its messages settle into the record; once it finishes, the
@@ -1037,7 +1043,10 @@ export class HarnessInstrument {
   private state(entry: Entry, state: ThreadState): void {
     entry.state = state
     // A session that finished tells nothing more, so what it waited on goes here.
-    if (state === "ended" || state === "failed") entry.pending = []
+    if (state === "ended" || state === "failed") {
+      entry.pending = []
+      entry.told.clear()
+    }
     let ended: Sent[] = []
     if (state === "idle" || state === "ended" || state === "failed") {
       const settled = entry.open
@@ -1222,6 +1231,11 @@ function finished(entry: Entry): boolean {
 /** What only the owner may answer that `entry` waits on, as the listing names it: an approval, or nothing. */
 function waitingOn(entry: Entry): "approval" | null {
   return entry.pending.some((p) => p.needs === "approval") ? "approval" : null
+}
+
+/** What `entry` waits on that its driver hasn't been told of. */
+function untold(entry: Entry): Pending[] {
+  return entry.pending.filter(({ id }) => !entry.told.has(id))
 }
 
 /** A state as replies and the listing name it. */
