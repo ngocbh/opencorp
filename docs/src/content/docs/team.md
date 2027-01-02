@@ -108,6 +108,7 @@ reply instead, and the next one runs on the default connection if the chat's own
 too, and the next one runs on the pick. The message it was answering stays in the conversation. Some pauses only wait:
 
 - While the connections can't be read, the office refuses messages, Esc and `/model`, and End closes the chat as failed.
+  If you pressed Esc on a question before a restart, an answer can't reopen the stopped reply while it waits for a connection.
 - A chat whose flow takes no `/model` pick runs only on its own connection, so it waits until that is added again.
 - A chat whose flow writes an agent's `provider:`, or takes a pick and names an agent's `connection:`, waits until the
   office has a login for it. What you send meanwhile waits too: the chat says why again, and answers it then. You can
