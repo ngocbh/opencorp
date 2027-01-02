@@ -74,6 +74,7 @@ import {
   REPLY_TYPES,
   Rpc,
   SIGN_IN_UNUSABLE,
+  TOOL_NOTE,
 } from "./rpc.ts"
 import { START } from "./unread_sends.ts"
 
@@ -1248,7 +1249,7 @@ export function jobConnections(job: Pick<Job, "connections" | "allow_connections
  * Routes office frames until the channel closes or a frame can't be read: a delivery, `stop` and `follow` to the
  * current job (a `stop` after the job finished, `done` and `start` go to the mailbox; a parked worker ignores
  * `follow`); `hold_notes` and `release_notes` to the worker's hold on its run's background notes, parked or not;
- * `signers` to the labels its run's background calls avoid, parked or not; and
+ * `signers` to the labels its run's background calls avoid, parked or not; `tool_note` to the tool call it names; and
  * `detach`, which detaches the worker from its background calls (yian's `disposeBackground`) and calls
  * `exit(EXIT_ORPHANED)` without stopping the run. Then rejects pending and later requests and, unless the job has
  * finished or the worker was detached, stops the run and calls `exit(EXIT_ORPHANED)`; then puts null in the mailbox.
@@ -1293,6 +1294,8 @@ async function readFrames(
         if (!state.parked) job.follow.again()
       } else if (frame.type === "done" || frame.type === "start") {
         state.mail.put(frame)
+      } else if (frame.type === TOOL_NOTE) {
+        rpc.note(frame)
       } else if (typeof frame.type === "string" && REPLY_TYPES.has(frame.type)) {
         rpc.deliver(frame)
       }

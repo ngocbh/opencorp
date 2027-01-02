@@ -41,6 +41,7 @@ import {
   replyTo,
   Rpc,
   type RpcLog,
+  type ToolCallOptions,
 } from "../../../src/runtime/worker/rpc.ts"
 import { tempDir, waitFor } from "../../helpers.ts"
 import { officeEnd, profileMemory, recordFrames, workerFor } from "./helpers.ts"
@@ -916,6 +917,58 @@ test("a call in background mode says so, ends as yian's backgroundEnd, and an ab
   }
   const aborts = sentFrames(frames, "tool_abort").map((frame) => frame.why)
   expect([...new Set(aborts)]).toEqual(["detached", "cancelled", "timed_out", "stopped"])
+})
+
+test("an office tool's note reaches only its own background call, quietly, and only while that call runs", async () => {
+  const frames = recordFrames()
+  const notes = new Map<string, ToolCallOptions["note"]>()
+  const ends = new Map<string, (value: unknown) => void>()
+  const slow: OfficeTool = {
+    ...slowTool().tool,
+    call: (_args, options = {}) => {
+      notes.set(options.callId!, options.note)
+      return new Promise((resolve) => ends.set(options.callId!, resolve))
+    },
+  }
+  const rpc = await officeEnd(new BaseHandlers({ tools: { toolbox: { slow } } }), { concurrent: true })
+  const tools = new ToolSet({ toolbox: [remoteTool(rpc, "toolbox", toolSpec("slow", slow))] })
+  const heard: [string, string, unknown][] = []
+  /** Call `n`, in background mode unless told otherwise; each note of it goes to `heard`, then `answer` says how it went. */
+  const start = async (n: number, { moving = true, answer = async () => ({ sent: true }) } = {}) => {
+    const callId = `r1/reply/${n}/0`
+    const note = (text: string, options?: { quiet?: boolean }) => (heard.push([callId, text, options]), answer())
+    const background = { handle: callId, moved: new AbortController().signal, progress: () => {}, note }
+    const call = tools.invoke("slow", {}, { callId, ...(moving ? { background } : {}) })
+    await waitFor(() => ends.has(callId), { what: "the office's call" })
+    return { callId, call }
+  }
+  const one = await start(1)
+  const two = await start(2)
+  const refusing = await start(3, { answer: async () => Promise.reject(new Error("the log is gone")) })
+  const foreground = await start(4, { moving: false })
+  notes.get(two.callId)!("two waits")
+  notes.get(refusing.callId)!("three waits")
+  notes.get(one.callId)!("one waits")
+  await waitFor(() => heard.length === 3, { what: "the notes" })
+  expect(heard).toEqual([
+    [two.callId, "two waits", { quiet: true }],
+    [refusing.callId, "three waits", { quiet: true }],
+    [one.callId, "one waits", { quiet: true }],
+  ])
+  // A call in the foreground has nowhere to send one; nor has a call once it ended.
+  expect(notes.get(foreground.callId)).toBeUndefined()
+  ends.get(one.callId)!("done")
+  expect(await one.call).toBe("done")
+  notes.get(one.callId)!("too late")
+  // A frame that names no such call, or carries no text, is dropped.
+  const [named] = sentFrames(frames, "tool_note")
+  for (const bad of [{ id: 99 }, { id: "2" }, { id: 4 }, { id: 2, text: 7 }]) rpc.note({ ...named!, ...bad })
+  await Bun.sleep(20)
+  expect(heard).toHaveLength(3)
+  for (const { callId, call } of [two, refusing, foreground]) {
+    ends.get(callId)!("done")
+    expect(await call).toBe("done")
+  }
 })
 
 test("the office's end of a worker aborts each tool call in flight as detached when the worker is gone", async () => {
