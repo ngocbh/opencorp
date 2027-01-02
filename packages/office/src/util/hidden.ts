@@ -22,8 +22,9 @@ export const HIDDEN_HOME_PATHS: readonly HiddenHomePath[] = [
     ".mysql_history", ".sqlite_history", ".rediscli_history",
     ".config/gcloud", ".config/op", ".config/sops", ".config/rclone", ".config/doctl", ".config/hub",
     ".config/stripe", ".config/git/credentials",
-    // Model logins: yian's, OpenCode's, and the office's and the harnesses' own state.
-    ".config/yian", ".yian", ".local/share/opencode/auth.json",
+    // Model logins and the office's and harnesses' own state.
+    ".config/yian", ".yian",
+    ".local/share/opencode/auth.json",
     ".opencorp", ".claude", ".claude.json", ".codex",
   ].map((p) => ({ path: p })),
   // Whole, since a list of its credential folders would miss browser profiles, Mail and app containers.
