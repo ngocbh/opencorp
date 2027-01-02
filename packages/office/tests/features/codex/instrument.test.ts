@@ -9,22 +9,34 @@ import { instructions, speakers } from "../../../src/runtime/sessions/speakers.t
 import { loadRepo } from "../../../src/company/loader.ts"
 import type { HarnessEvent } from "../../../src/tools/harness/adapter.ts"
 import type { ThreadEvents, ThreadState } from "../../../src/tools/codex/instrument.ts"
+import type { Pending } from "../../../src/tools/harness/instrument.ts"
 import { CodexRecord, readCodexRecord } from "../../../src/tools/codex/record.ts"
 import { newId } from "../../../src/util/ids.ts"
 import * as fc from "../../../src/testing/fake_codex.ts"
 import { person } from "../../company/helpers.ts"
 import { session as sessionRow } from "../../runtime/store/helpers.ts"
 import { waitFor } from "../../helpers.ts"
-import { type Codex, allGone, makeCodex, reopened, requestsValid, restarted, status } from "./helpers.ts"
+import { type Codex, YES, allGone, makeCodex, openCard, questionTurn, reopened, requestsValid, restarted, status } from "./helpers.ts"
 
 setDefaultTimeout(30_000)
 afterAll(allGone)
 
-/** What an instrument hears of its session. */
-function observer(): ThreadEvents & { events: HarnessEvent[]; states: ThreadState[] } {
+/** What an instrument hears of its session: `waits` each list of what it waits on, and `waitingOn` how many cards the
+ *  last list held each time it heard the session wait. */
+function observer(): ThreadEvents & { events: HarnessEvent[]; states: ThreadState[]; waits: Pending[][]; waitingOn: number[] } {
   const events: HarnessEvent[] = []
   const states: ThreadState[] = []
-  return { events, states, event: (e) => void events.push(e), state: (s) => void states.push(s), pending: () => {} }
+  const waits: Pending[][] = []
+  const waitingOn: number[] = []
+  return {
+    events, states, waits, waitingOn,
+    event: (e) => void events.push(e),
+    state: (s) => {
+      states.push(s)
+      if (s === "waiting") waitingOn.push(waits.at(-1)?.length ?? 0)
+    },
+    pending: (blocks) => void waits.push([...blocks]),
+  }
 }
 
 /** minh's main chat in `h.workspace`, opened by ngocbh, at the company's head. */
@@ -86,6 +98,85 @@ test("Codex reads each message with its author, and the instrument hears both sp
   await h.sessions.end(child.id)
   await waitFor(() => heard.states.at(-1) === "ended", { what: "the end" })
   expect(status(h, child.id)).toBe("ended")
+})
+
+/** Starts `h`'s instrument session and sends it the driver's message, once its thread loaded. */
+async function prompted(h: Codex) {
+  const row = await chat(h)
+  const { child, heard } = await instrument(h, row)
+  await waitFor(() => heard.states.includes("idle"), { what: "the thread to load" })
+  await h.sessions.prompt(child.id, "make a", { by: "minh" })
+  return { child, heard }
+}
+
+test("the instrument hears the card Codex waits on before it hears the session wait, and nothing once it is answered", async () => {
+  const h = makeCodex()
+  h.fake.script([questionTurn()])
+  const before = Date.now()
+  const { child, heard } = await prompted(h)
+  const q = await openCard(h, child.id)
+  await waitFor(() => heard.states.at(-1) === "waiting", { what: "the session to wait" })
+  expect(heard.waits.at(-1)).toEqual([
+    { id: q.id, kind: "question", needs: "answer", by: "ngocbh", since: expect.any(String), text: "Go on?" },
+  ])
+  const since = Date.parse(heard.waits.at(-1)![0]!.since)
+  expect(since).toBeGreaterThanOrEqual(before)
+  expect(since).toBeLessThanOrEqual(Date.now())
+  expect(heard.waitingOn[0]).toBe(1)
+  await h.sessions.answer(q.id, YES, "text", { by: "ngocbh" })
+  await waitFor(() => heard.states.at(-1) === "idle", { what: "the turn's end" })
+  expect(heard.waits.at(-1)).toEqual([])
+})
+
+test("a card's text reaches the instrument on one line, cut short", async () => {
+  const h = makeCodex()
+  const long = `Deploy\n  to   production? ${"x".repeat(400)}`
+  h.fake.script([[fc.userInput(1, "c1", [fc.question("go", "Go", long, { options: ["Yes", "No"] })])]])
+  const { heard } = await prompted(h)
+  await waitFor(() => heard.states.at(-1) === "waiting", { what: "the session to wait" })
+  const [{ text }] = heard.waits.at(-1) as [Pending]
+  expect(text).toStartWith("Deploy to production? xxx")
+  expect(text).toEndWith("…")
+  expect([...text]).toHaveLength(201)
+})
+
+test("the instrument hears nothing is pending once Codex says it no longer waits on a card", async () => {
+  const h = makeCodex()
+  h.fake.script([[fc.choice(1, "c1", { wait: false }), { sleep: 0.2 }, { resolve: 1 }, { sleep: 30 }]])
+  const { heard } = await prompted(h)
+  await waitFor(() => heard.waits.some((list) => list.length === 1), { what: "the card" })
+  await waitFor(() => heard.waits.at(-1)!.length === 0, { what: "the card to go" })
+  expect(heard.states.at(-1)).toBe("busy")
+})
+
+test("the instrument hears nothing is pending once an interrupt ends the turn Codex asked in", async () => {
+  const h = makeCodex()
+  h.fake.script([questionTurn()])
+  const { child, heard } = await prompted(h)
+  const q = await openCard(h, child.id)
+  await waitFor(() => heard.states.at(-1) === "waiting", { what: "the session to wait" })
+  await h.sessions.interrupt(child.id)
+  await waitFor(() => heard.states.at(-1) === "idle", { what: "the interrupted turn's end" })
+  expect(heard.waits.at(-1)).toEqual([])
+  expect(h.store.getQuestion(q.id)!.status).toBe("stale")
+})
+
+test("an observer that throws on what the session waits on never reaches the session", async () => {
+  const h = makeCodex()
+  h.fake.script([questionTurn()])
+  const heard = observer()
+  heard.pending = () => {
+    throw new Error("no")
+  }
+  const row = await chat(h)
+  const { child } = await instrument(h, row, heard)
+  await waitFor(() => heard.states.includes("idle"), { what: "the thread to load" })
+  await h.sessions.prompt(child.id, "make a", { by: "minh" })
+  const q = await openCard(h, child.id)
+  await waitFor(() => heard.states.at(-1) === "waiting", { what: "the session to wait" })
+  await h.sessions.answer(q.id, YES, "text", { by: "ngocbh" })
+  await waitFor(() => heard.states.at(-1) === "idle", { what: "the turn's end" })
+  expect(status(h, child.id)).toBe("idle")
 })
 
 test("labels name the employee by handle and the approver as the owner, by name", async () => {
